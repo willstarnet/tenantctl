@@ -30,6 +30,18 @@ All notable changes are listed here. The format follows
   what they lack. Dynamic, on-premises, Exchange-managed and role-assignable groups and admin roles are never copied.
 - `onboard user --like <colleague> --name "First Last" --upn <upn>` creates the account and copies the colleague's
   groups and licenses in one step; `--dry-run` shows the full plan.
+- `investigate user <user>` answers "is this account compromised?": Identity Protection risk, sign-ins from the last
+  48 hours compared with the rest of the window (new countries, apps and IPs, wrong passwords followed by a success,
+  risky and legacy-auth sign-ins), inbox rules that forward or hide mail, mailbox forwarding, MFA methods added,
+  admin roles granted, apps the user consented to and Defender alerts, ranked, each with the command to act on it.
+- `contain user <user>` locks out a compromised account with one approval: block sign-in, reset the password
+  (returned once), revoke sessions, clear mailbox forwarding and turn off suspicious inbox rules. Steps that would
+  change nothing are left out; `--keep-enabled` and `--skip-password` drop those steps. Every step runs even if an
+  earlier one fails, and the result lists each step's outcome.
+- `offboard user <user> [--manager <user>] [--forward-to <user>]` runs the leaver checklist with one approval:
+  disable, revoke sessions, convert the mailbox to shared, give the manager the mailbox and OneDrive, optional mail
+  forwarding, hide from the address list, remove groups and distribution lists, remove licenses (only once the
+  mailbox is shared) and retire Intune devices. `--dry-run` shows the full plan.
 
 ### Changed
 

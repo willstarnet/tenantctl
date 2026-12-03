@@ -111,6 +111,19 @@ function describeForwarding(f: MailboxForwarding): string {
   return `forwarding to ${target}${f.deliverToMailboxAndForward ? ' (keeps a copy)' : ' (no copy kept)'}`;
 }
 
+/** Set-Mailbox step that removes every mailbox-level forwarding setting. */
+export function clearForwardingStep(mailbox: string): ExoStep {
+  return {
+    cmdlet: 'Set-Mailbox',
+    params: {
+      Identity: mailbox,
+      ForwardingSmtpAddress: null,
+      ForwardingAddress: null,
+      DeliverToMailboxAndForward: false,
+    },
+  };
+}
+
 // ---------------------------------------------------------------------------------------------- permissions
 
 export type MailboxAccess = 'FullAccess' | 'SendAs' | 'SendOnBehalf';
@@ -178,7 +191,13 @@ const ACCESS_NAME: Record<AccessChoice, MailboxAccess> = {
   sendonbehalf: 'SendOnBehalf',
 };
 
-function permissionStep(mailbox: string, user: string, access: AccessChoice, add: boolean, automap = true): ExoStep {
+export function permissionStep(
+  mailbox: string,
+  user: string,
+  access: AccessChoice,
+  add: boolean,
+  automap = true,
+): ExoStep {
   if (access === 'full') {
     return add
       ? {
@@ -280,20 +299,50 @@ function holdState(row: Record<string, unknown>) {
   };
 }
 
+/** Get-Mailbox properties `mailboxConvertState` reads. */
+export const CONVERT_SELECT = [
+  'PrimarySmtpAddress',
+  'RecipientTypeDetails',
+  'ArchiveStatus',
+  'LitigationHoldEnabled',
+  'InPlaceHolds',
+];
+
+export interface MailboxConvertState {
+  mailbox: string;
+  type: string | null;
+  sizeGb: number | null;
+  archiveEnabled: boolean;
+  litigationHold: boolean;
+  inPlaceHolds: number;
+}
+
+/** Facts that decide whether a mailbox can become shared without a license, from Get-Mailbox (+ statistics). */
+export function mailboxConvertState(
+  box: Record<string, unknown>,
+  stats: Record<string, unknown> | undefined,
+  mailbox: string,
+): MailboxConvertState {
+  const bytes = stats ? parseExoBytes(stats.TotalItemSize) : null;
+  return {
+    mailbox: text(box.PrimarySmtpAddress) ?? mailbox,
+    type: text(box.RecipientTypeDetails),
+    sizeGb: bytesToGb(bytes),
+    archiveEnabled: !/^none$/i.test(text(box.ArchiveStatus) ?? 'None'),
+    litigationHold: box.LitigationHoldEnabled === true,
+    inPlaceHolds: strings(box.InPlaceHolds).length,
+  };
+}
+
+/** A shared mailbox over 50 GB, with an archive, or on hold still needs a license. */
+export function sharedMailboxNeedsLicense(state: MailboxConvertState): boolean {
+  return (state.sizeGb ?? 0) > 50 || state.archiveEnabled || state.litigationHold || state.inPlaceHolds > 0;
+}
+
 async function readMailboxForConvert(ctx: Context, mailbox: string) {
   const results = await ctx.exo
     .run([
-      {
-        cmdlet: 'Get-Mailbox',
-        params: { Identity: mailbox },
-        select: [
-          'PrimarySmtpAddress',
-          'RecipientTypeDetails',
-          'ArchiveStatus',
-          'LitigationHoldEnabled',
-          'InPlaceHolds',
-        ],
-      },
+      { cmdlet: 'Get-Mailbox', params: { Identity: mailbox }, select: CONVERT_SELECT },
       {
         cmdlet: 'Get-MailboxStatistics',
         params: { Identity: mailbox },
@@ -307,15 +356,7 @@ async function readMailboxForConvert(ctx: Context, mailbox: string) {
     mapExoError(new CliError(exoErrorCode(boxResult?.error ?? ''), `Get-Mailbox: ${boxResult?.error ?? 'failed'}`));
   }
   const box = first(boxResult.data, `mailbox "${mailbox}"`);
-  const bytes = statsResult?.ok ? parseExoBytes(statsResult.data[0]?.TotalItemSize) : null;
-  return {
-    mailbox: text(box.PrimarySmtpAddress) ?? mailbox,
-    type: text(box.RecipientTypeDetails),
-    sizeGb: bytesToGb(bytes),
-    archiveEnabled: !/^none$/i.test(text(box.ArchiveStatus) ?? 'None'),
-    litigationHold: box.LitigationHoldEnabled === true,
-    inPlaceHolds: strings(box.InPlaceHolds).length,
-  };
+  return mailboxConvertState(box, statsResult?.ok ? statsResult.data[0] : undefined, mailbox);
 }
 
 // ---------------------------------------------------------------------------------------------- quarantine
@@ -474,17 +515,7 @@ export const commands: AnyCommand[] = [
       };
     },
     async run(ctx, args) {
-      await exo(ctx, [
-        {
-          cmdlet: 'Set-Mailbox',
-          params: {
-            Identity: args.mailbox,
-            ForwardingSmtpAddress: null,
-            ForwardingAddress: null,
-            DeliverToMailboxAndForward: false,
-          },
-        },
-      ]);
+      await exo(ctx, [clearForwardingStep(args.mailbox)]);
       return { mailbox: args.mailbox, cleared: true };
     },
   }),
@@ -653,9 +684,7 @@ export const commands: AnyCommand[] = [
     async preview(ctx, args) {
       const state = await readMailboxForConvert(ctx, args.mailbox);
       const target = args.to === 'shared' ? 'SharedMailbox' : 'UserMailbox';
-      const needsLicense =
-        args.to === 'shared' &&
-        ((state.sizeGb ?? 0) > 50 || state.archiveEnabled || state.litigationHold || state.inPlaceHolds > 0);
+      const needsLicense = args.to === 'shared' && sharedMailboxNeedsLicense(state);
       return {
         ...state,
         target,

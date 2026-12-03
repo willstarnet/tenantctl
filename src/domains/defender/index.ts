@@ -489,7 +489,7 @@ async function listAlerts(
  * Hunting gives AlertInfo rows without incident or status; look each alert up in alerts_v2 so the agent can
  * jump straight to the incident. Alerts the API can't return keep null fields.
  */
-async function alertsFromHunting(ctx: Context, rows: Json[]) {
+export async function alertsFromHunting(ctx: Context, rows: Json[]) {
   return Promise.all(
     rows.map(async (row) => {
       const id = String(row.AlertId ?? '');
@@ -509,6 +509,18 @@ async function alertsFromHunting(ctx: Context, rows: Json[]) {
       };
     }),
   );
+}
+
+/** Hunting rows for alerts that list the user (UPN or object id) as evidence, newest first, at most `top`. */
+export async function huntUserAlerts(
+  ctx: Context,
+  user: string,
+  days: number,
+  top: number,
+): Promise<{ rows: Json[]; truncated: boolean }> {
+  const kql = `${renderTemplate('alerts-for-user', { user })}\n| take ${top + 1}`;
+  const result = await runHunting(ctx, kql, `P${days}D`);
+  return { rows: result.rows.slice(0, top), truncated: result.rows.length > top };
 }
 
 const HUNT_ALERTS_PERMISSIONS = {
@@ -783,14 +795,12 @@ const securityCommands: AnyCommand[] = [
     },
     async run(ctx, args) {
       const user = await resolveUser(ctx, args.user);
-      const kql = `${renderTemplate('alerts-for-user', { user: user.userPrincipalName })}\n| take ${args.top + 1}`;
-      const result = await runHunting(ctx, kql, `P${args.days}D`);
-      const rows = result.rows.slice(0, args.top);
+      const { rows, truncated } = await huntUserAlerts(ctx, user.userPrincipalName, args.days, args.top);
       return {
         user: { id: user.id, userPrincipalName: user.userPrincipalName, displayName: user.displayName },
         days: args.days,
         alerts: ctx.full ? rows : await alertsFromHunting(ctx, rows),
-        truncated: result.rows.length > args.top,
+        truncated,
       };
     },
   }),

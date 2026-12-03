@@ -25,6 +25,15 @@ export const DOMAINS: DomainInfo[] = [
   { name: 'whatif', summary: 'Conditional Access What If: which policies a sign-in would meet and its outcome' },
   { name: 'onboard', summary: 'Create a user with the same groups and licenses as a colleague' },
   {
+    name: 'investigate',
+    summary: 'Is an account compromised? Risk, sign-in anomalies, mailbox rules, MFA changes, consents',
+  },
+  { name: 'contain', summary: 'Lock out a compromised account in one approved plan' },
+  {
+    name: 'offboard',
+    summary: 'Leaver checklist in one approved plan: access, mailbox, OneDrive, groups, licences, devices',
+  },
+  {
     name: 'entra',
     summary:
       'Users, guests, groups, licenses, sign-ins, MFA, roles, apps and consent, Conditional Access, tenant policies, risk',

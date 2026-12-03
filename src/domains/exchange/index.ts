@@ -8,11 +8,17 @@ import { commands as trace } from './trace.ts';
 export { shapeAutoReply } from './mailbox.ts';
 export {
   aliasesOf,
+  clearForwardingStep,
+  CONVERT_SELECT,
   flattenMailboxPermissions,
   type MailboxAccess,
+  mailboxConvertState,
+  type MailboxConvertState,
   type MailboxPermissionEntry,
   parseExoBytes,
+  permissionStep,
   shapeQuarantineMessage,
+  sharedMailboxNeedsLicense,
 } from './powershell.ts';
 export { isScheduleFree } from './rooms.ts';
 export {

@@ -28,6 +28,29 @@ async function ownerDrive(ctx: Context, ownerRef: string): Promise<{ owner: Reso
   return { owner, drive };
 }
 
+/** Share a whole OneDrive (its root folder) with one person; sign-in required. */
+export async function inviteToDrive(
+  ctx: Context,
+  driveId: string,
+  grantee: ResolvedUser,
+  options: { role: 'read' | 'write'; notify: boolean; expiresDays?: number },
+): Promise<{ value?: Permission[] }> {
+  const expires =
+    options.expiresDays && options.expiresDays > 0
+      ? new Date(Date.now() + options.expiresDays * 86_400_000).toISOString()
+      : undefined;
+  return ctx.graph.post<{ value?: Permission[] }>(
+    `/drives/${seg(driveId)}/items/root/invite`,
+    compact({
+      recipients: [{ email: grantee.mail ?? grantee.userPrincipalName }],
+      requireSignIn: true,
+      sendInvitation: options.notify,
+      roles: [options.role],
+      expirationDateTime: expires,
+    }),
+  );
+}
+
 function identities(permission: Permission): IdentitySet[] {
   return [
     ...(permission.grantedToV2 ? [permission.grantedToV2] : permission.grantedTo ? [permission.grantedTo] : []),
@@ -332,20 +355,11 @@ export const commands: AnyCommand[] = [
         ownerDrive(ctx, args.owner),
         resolveUser(ctx, args.grantee),
       ]);
-      const expires =
-        args.expiresDays && args.expiresDays > 0
-          ? new Date(Date.now() + args.expiresDays * 86_400_000).toISOString()
-          : undefined;
-      const response = await ctx.graph.post<{ value?: Permission[] }>(
-        `/drives/${seg(drive.id)}/items/root/invite`,
-        compact({
-          recipients: [{ email: grantee.mail ?? grantee.userPrincipalName }],
-          requireSignIn: true,
-          sendInvitation: args.notify,
-          roles: [args.role],
-          expirationDateTime: expires,
-        }),
-      );
+      const response = await inviteToDrive(ctx, drive.id, grantee, {
+        role: args.role,
+        notify: args.notify,
+        expiresDays: args.expiresDays,
+      });
       const permission = response.value?.[0];
       if (ctx.full) return response;
       return {

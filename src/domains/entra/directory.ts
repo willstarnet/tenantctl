@@ -546,7 +546,7 @@ export function shapeSku(s: SubscribedSku) {
   };
 }
 
-interface DirectoryAudit {
+export interface DirectoryAudit {
   id: string;
   activityDateTime: string;
   activityDisplayName: string;
@@ -569,7 +569,7 @@ interface DirectoryAudit {
     displayName?: string | null;
     type?: string | null;
     userPrincipalName?: string | null;
-    modifiedProperties?: { displayName?: string | null }[];
+    modifiedProperties?: { displayName?: string | null; newValue?: string | null }[];
   }[];
 }
 
@@ -1470,7 +1470,7 @@ function shapeRiskyUser(r: RiskyUser) {
   };
 }
 
-interface RiskDetection {
+export interface RiskDetection {
   id: string;
   detectedDateTime?: string | null;
   userPrincipalName?: string | null;
@@ -1486,7 +1486,7 @@ interface RiskDetection {
   correlationId?: string | null;
 }
 
-function shapeRiskDetection(d: RiskDetection) {
+export function shapeRiskDetection(d: RiskDetection) {
   const place = [d.location?.city, d.location?.state, d.location?.countryOrRegion].filter(Boolean).join(', ');
   return compact({
     time: d.detectedDateTime ?? null,

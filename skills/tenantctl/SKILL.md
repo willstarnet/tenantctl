@@ -140,23 +140,21 @@ device, and `tenantctl entra users tap <x>` so they can register the new one.
 
 **Suspected compromised account**
 
-1. `tenantctl troubleshoot user <x>`. Look for:
-   - external forwarding, in inbox rules **and** on the mailbox itself
-   - risk
-   - odd sign-in locations
-2. Then gather evidence:
-   - `tenantctl entra signins --user <x> --days 7`
-   - `tenantctl defender alerts for-user <x>`
+1. `tenantctl investigate user <x> --json` answers "is this account compromised?" in one report: Identity
+   Protection risk, sign-ins from the last 48 hours compared with the rest of the window (new countries, apps, IPs;
+   wrong passwords followed by a success; risky and legacy-auth sign-ins), inbox rules that forward or hide mail,
+   mailbox forwarding, MFA methods added, admin roles granted, apps the user consented to, Defender alerts. Relay
+   the `verdict` and the high findings; run each finding's `next` to dig deeper. `--days 30` for a longer history.
+2. More evidence when needed:
    - `tenantctl purview audit mailbox-access <x> --days 7` shows what was read and by whom
-   - `tenantctl entra apps consents <app>` for any unfamiliar app the user consented to
-3. With approval, contain:
-   - `entra users disable`
-   - `entra users revoke-sessions`
-   - `exchange forwarding clear`
-   - `exchange rules delete` for malicious rules
-   - `entra apps revoke-consent` (plus `entra apps disable`) for a malicious app
-   - `entra users reset-password`
-   - `entra risky-users confirm-compromised`
+   - `tenantctl entra apps consents <app>` for an unfamiliar app the user consented to
+3. Contain with one approval: `tenantctl contain user <x> --dry-run`, show the steps, then run it. It blocks sign-in,
+   resets the password (`temporaryPassword` returned once: give it to the user out of band), revokes sessions,
+   clears mailbox forwarding and turns off suspicious inbox rules (kept as evidence). Steps already done are left
+   out; `--keep-enabled` / `--skip-password` drop those steps. Report each `steps[]` entry with `ok: false` to the
+   user. Separately, with approval: `entra apps revoke-consent` (plus `entra apps disable`) for a malicious app,
+   `entra risky-users confirm-compromised`, and remove MFA methods the attacker added
+   (`entra users auth-method remove`).
 
 **Phishing campaign**
 
@@ -177,15 +175,14 @@ device, and `tenantctl entra users tap <x>` so they can register the new one.
 4. Guests and contractors: `tenantctl entra users invite <email> --name "<name>" [--group <group>]`.
 
 **Offboarding**
-Each step needs approval:
 
-1. `entra users disable`, then `entra users revoke-sessions`.
-2. `exchange auto-reply set --on`.
-3. Hand over mailbox and files:
-   - `exchange mailbox convert <x> --to shared`, then `exchange permissions add <x> <manager> --access full`
-   - `sharepoint onedrive grant <x> <manager>`
-4. `intune devices retire`.
-5. `entra users license remove` (after the mailbox is shared; a shared mailbox under 50 GB needs no license).
+1. `tenantctl offboard user <x> [--manager <m>] [--forward-to <m>] --dry-run`, show the steps and `warnings`, then
+   run it (one approval). It disables the account, revokes sessions, converts the mailbox to shared, gives the
+   manager (default: their Entra manager) the mailbox and OneDrive, forwards mail if asked, hides them from the
+   address list, removes them from groups and distribution lists (not dynamic or AD-synced ones), removes direct
+   licences only once the mailbox is shared, and retires their Intune devices. Report each `steps[]` entry with
+   `ok: false` and every warning: those are left to do by hand.
+2. Optional, with approval: `exchange auto-reply set --on`.
 
 **"Who deleted / opened this?"**
 
@@ -257,6 +254,9 @@ the reason (packet loss, jitter, Wi-Fi). Call records need an app-only profile.
 | Area           | For                                                                                                                                                                                                                                                                                                                                                                      |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `troubleshoot` | user, signin, device, mail, tenant                                                                                                                                                                                                                                                                                                                                       |
+| `investigate`  | user: is this account compromised? (risk, sign-in anomalies, mailbox rules and forwarding, MFA and role changes, consents, alerts)                                                                                                                                                                                                                                       |
+| `contain`      | user: lock out a compromised account in one approved plan                                                                                                                                                                                                                                                                                                                |
+| `offboard`     | user: leaver checklist in one approved plan                                                                                                                                                                                                                                                                                                                              |
 | `entra`        | users (lifecycle, invite, bulk-create, MFA, licenses, sign-ins), groups, licenses, subscriptions, signins, signin-error, audit, roles, apps (consents, revoke-consent, disable), ca (list/get/set-state/locations), policies, risky-users, risk-detections, access-reviews, partners, devices (list/get/disable/enable/delete/settings), tenant                          |
 | `intune`       | tenant, devices (list/get/compliance/config-states/apps/bitlocker-key/laps/actions and remote actions), compliance (list/status/settings), config (list/get/status/export/create), apps, assign/unassign with filters, assignments, filters, autopilot (devices, import, sync, profiles, events), enrollment, updates, scripts, cleanup-rules, rbac, report noncompliant |
 | `defender`     | incidents, alerts, hunt (KQL + templates), secure-score, threat-submit, machines (Defender for Endpoint: list/get/isolate/release/scan/collect-package/restrict/actions)                                                                                                                                                                                                 |
