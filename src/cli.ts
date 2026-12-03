@@ -6,6 +6,7 @@ import { CliError, EXIT, toCliError } from './core/errors.ts';
 import { execute, type GlobalOptions, type SectionEvent } from './core/execute.ts';
 import { envelope, renderConfirmation, renderError, renderSuccess, type OutputFormat } from './core/output.ts';
 import type { AnyCommand } from './core/types.ts';
+import { loadTargets, type TargetsResult } from './core/targets.ts';
 import { shellQuote } from './core/util.ts';
 import { commandId, DOMAINS, domainCommands, findCommand, usage } from './registry.ts';
 
@@ -16,6 +17,9 @@ interface ParsedGlobals extends GlobalOptions {
   version: boolean;
   /** `--stream`: NDJSON, report sections as they land, then the envelope on one line. */
   stream: boolean;
+  /** `--targets a,b,c` and `--targets-from <file|->`, read into `targets` once the command is known. */
+  targetList?: string;
+  targetsFrom?: string;
   rest: string[];
 }
 
@@ -104,6 +108,12 @@ function parseGlobals(argv: string[]): ParsedGlobals {
       case '--confirm':
         out.confirm = value();
         break;
+      case '--targets':
+        out.targetList = value();
+        break;
+      case '--targets-from':
+        out.targetsFrom = value();
+        break;
       case '--dry-run':
         out.dryRun = true;
         break;
@@ -148,6 +158,8 @@ function rootHelp(): string {
     '  --full                   Return raw Graph objects instead of compact summaries',
     '  --profile <name>         Use a configured profile (tenant/credentials)',
     '  --dry-run                Preview a change without making it',
+    '  --targets a,b,c          Run the command once per target (its first argument); a change asks one approval',
+    '  --targets-from <file|->  Same, one target per line from a file or stdin; exit 1 if any target failed',
     '  --budget <seconds>       How long a report (troubleshoot, ...) waits for slow sections (default 10; 0: no limit)',
     '  --stream                 JSON lines: report sections as they land, then the result (TENANTCTL_STREAM=1)',
     '  --confirm <token>        confirmMode token only: execute a destructive change previewed earlier',
@@ -287,6 +299,9 @@ async function main(argv: string[]): Promise<number> {
       process.stdout.write(`${commandHelp(command)}\n`);
       return EXIT.ok;
     }
+    if (globals.targetList !== undefined || globals.targetsFrom !== undefined) {
+      globals.targets = await loadTargets({ list: globals.targetList, from: globals.targetsFrom });
+    }
     const { name: profileName, profile } = resolveProfile(globals.profile);
     const onSection = stream
       ? ({ event, ...rest }: SectionEvent) =>
@@ -314,7 +329,8 @@ async function main(argv: string[]): Promise<number> {
     process.stdout.write(
       `${stream ? JSON.stringify(envelope(id, outcome.result, globals.fields)) : renderSuccess(id, outcome.result, { format, fields: globals.fields })}\n`,
     );
-    return EXIT.ok;
+    // Each target's error is in its item; the exit code only says whether any target failed.
+    return globals.targets && (outcome.result as TargetsResult).items.some((item) => !item.ok) ? EXIT.error : EXIT.ok;
   } catch (error) {
     const cliError = toCliError(error);
     if (stream) process.stdout.write(`${JSON.stringify({ ok: false, error: cliError.toJSON() })}\n`);

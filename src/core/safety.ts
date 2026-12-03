@@ -15,6 +15,11 @@ export interface ConfirmBinding {
   args: Record<string, unknown>;
   /** Id of the object the preview resolved (`targetId`), so a token cannot act on a different object later. */
   target?: string;
+  /**
+   * `--targets`: every target as given, in order, with the id its preview resolved (none when it was left out), so
+   * the token covers exactly this list and these objects.
+   */
+  targets?: readonly { target: string; id?: string }[];
 }
 
 /** The `targetId` a destructive preview reports, so approval binds to the exact object it showed. */
@@ -87,8 +92,8 @@ export function verifyConfirmToken(token: string, binding: ConfirmBinding, now =
   const expected = Buffer.from(sign(expires, binding));
   const actual = Buffer.from(signature);
   if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
-    throw new CliError('CONFIRM_INVALID', 'Confirmation token does not match this command and arguments', {
-      hint: 'Tokens are bound to the exact command, arguments and profile. Re-run without --confirm to preview.',
+    throw new CliError('CONFIRM_INVALID', 'Confirmation token does not match this command, arguments and targets', {
+      hint: 'Tokens bind the exact command, arguments, targets and profile. Re-run without --confirm to preview.',
     });
   }
 }

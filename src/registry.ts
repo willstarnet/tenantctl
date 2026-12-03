@@ -94,6 +94,8 @@ export const GLOBAL_FLAGS = [
   'debug',
   'budget',
   'stream',
+  'targets',
+  'targetsFrom',
   'help',
   'version',
 ];

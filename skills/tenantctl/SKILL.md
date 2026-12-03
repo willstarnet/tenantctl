@@ -51,6 +51,13 @@ The tenant is read-only until writes are enabled. Never enable writes yourself, 
   want.
 - Commands marked `write` (sync a device, add a group member, set an auto-reply) run as soon as writes are on.
   Still say what you're about to do before you run them.
+- **Several targets at once:** when the user names a list of devices/users/groups for the same command, run it once
+  with `--targets a,b,c` (or `--targets-from <file>`, one per line; `-` reads stdin) instead of a loop. It applies
+  to the command's first argument. `data` is one `{ target, ok, result | error }` item per target; exit 1 means at
+  least one failed, so report each failed target with its `error.code` instead of retrying the whole list. A
+  destructive change previews every target and asks the person once for the whole list; targets that can't be
+  found are left out and named. Tell the user the full list before you run it. In token mode re-run `confirm.rerun`
+  with the same `--targets`: a different list needs a new preview.
 - Every write attempt is logged locally: `tenantctl config audit-log --json`.
 
 ## Sign-in and permission errors

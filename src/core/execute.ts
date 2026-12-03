@@ -1,19 +1,21 @@
-import { parseArgs } from './args.ts';
-import { approvalSummary, approverFor, type Approver, effectiveConfirmMode } from './approval.ts';
-import { Authenticator, decodeClaims } from './auth.ts';
+import { kebab, parseArgs } from './args.ts';
+import { approvalSummary, approverFor, type Approver, bulkApprovalSummary, effectiveConfirmMode } from './approval.ts';
+import { Authenticator, decodeClaims, type Resource } from './auth.ts';
 import { DEFAULT_GRAPH_URL, type Profile, readSecrets, writesEnabled } from './config.ts';
-import { CliError } from './errors.ts';
+import { CliError, toCliError } from './errors.ts';
 import { createExoRunner, type ExoRunner } from './exo.ts';
 import { type LiveRegion, terminalRegion } from './live.ts';
 import { GraphClient } from './graph.ts';
 import {
   appendAudit,
+  type AuditEntry,
   type ConfirmBinding,
   issueConfirmToken,
   previewTarget,
   redactArgs,
   verifyConfirmToken,
 } from './safety.ts';
+import { mapLimit, READ_CONCURRENCY, type TargetItem, type TargetsResult, WRITE_CONCURRENCY } from './targets.ts';
 import type { AnyCommand, Context } from './types.ts';
 import { isSettledError, settle, TIMEOUT_CODE } from './util.ts';
 
@@ -27,6 +29,8 @@ export interface GlobalOptions {
   confirm?: string;
   /** `--budget`: seconds a composite report waits for its sections; 0 waits for all. */
   budgetSeconds?: number;
+  /** `--targets` / `--targets-from`: run once per target, given as the command's first positional argument. */
+  targets?: string[];
 }
 
 export interface RunEnvironment {
@@ -116,16 +120,27 @@ export function createContext(
 ): Context {
   const log = env.log ?? ((message: string) => process.stderr.write(`${message}\n`));
   const auth = new Authenticator(env.profileName, env.profile, readSecrets());
+  // Concurrent first requests (report sections, `--targets`) share one token acquisition instead of racing.
+  const tokens = new Map<Resource, Promise<string>>();
+  const token = (resource: Resource) => {
+    let pending = tokens.get(resource);
+    if (!pending) {
+      pending = auth.getToken(resource);
+      tokens.set(resource, pending);
+      pending.catch(() => tokens.delete(resource));
+    }
+    return pending;
+  };
   const debug = options.debug ? log : undefined;
   const graph = new GraphClient({
     baseUrl: env.profile.graphUrl ?? DEFAULT_GRAPH_URL,
-    getToken: () => auth.getToken('graph'),
+    getToken: () => token('graph'),
     fetch: env.fetch,
     debug,
   });
   const defender = new GraphClient({
     baseUrl: DEFENDER_API,
-    getToken: () => auth.getToken('defender'),
+    getToken: () => token('defender'),
     fetch: env.fetch,
     debug,
     versioned: false,
@@ -212,6 +227,193 @@ function enrich(error: unknown, command: AnyCommand, profile: Profile): unknown 
   return error;
 }
 
+function requireWrites(commandId: string, env: RunEnvironment): void {
+  if (writesEnabled(env.profile)) return;
+  throw new CliError('WRITES_DISABLED', `"${commandId}" changes the tenant and writes are disabled`, {
+    hint:
+      'Writes are off by default. Ask the user before enabling them: export TENANTCTL_ALLOW_WRITES=1 for this ' +
+      'session, or `tenantctl config set allowWrites true` for the profile. Use --dry-run to preview meanwhile.',
+  });
+}
+
+/** What every audit entry for one run of a write records, before its outcome. */
+type AuditFields = Omit<AuditEntry, 'outcome' | 'error'>;
+
+function auditFields(
+  command: AnyCommand,
+  commandId: string,
+  env: RunEnvironment,
+  args: Record<string, unknown>,
+): AuditFields {
+  return {
+    command: commandId,
+    profile: env.profileName,
+    tenant: env.profile.tenantId ?? env.profile.account?.tenantId,
+    actor: env.profile.authMode === 'app' ? `app:${env.profile.clientId}` : env.profile.account?.username,
+    risk: command.risk,
+    args: redactArgs(command.args, args),
+  };
+}
+
+/** Run a write and record how it ended; `approved` is the preview a person approved (destructive only). */
+async function runAudited(
+  command: AnyCommand,
+  ctx: Context,
+  audit: AuditFields,
+  args: Record<string, unknown>,
+  approved?: unknown,
+): Promise<unknown> {
+  try {
+    const result = await command.run(ctx, args, approved);
+    appendAudit({ ...audit, outcome: 'success' });
+    return result;
+  } catch (error) {
+    appendAudit({ ...audit, outcome: 'error', error: error instanceof Error ? error.message : String(error) });
+    throw error;
+  }
+}
+
+/** `--targets` results: in the order given, so a target's line in the output matches its place in the list. */
+function targetsOutcome(items: TargetItem[]): Outcome {
+  const result: TargetsResult = { items, truncated: false };
+  return { kind: 'result', result };
+}
+
+/**
+ * `--targets`: the command once per target, in one process with one sign-in. The target fills the command's first
+ * positional argument; every other argument is shared and checked once. A target that fails (not found, ambiguous,
+ * refused) becomes an error item and never stops the others.
+ *
+ * Reads and previews run 8 at a time, changes 4 at a time. A destructive command previews every target first and
+ * asks once for the whole set; targets whose preview failed are left out of it, and the summary says so. In
+ * `token` mode one token covers the exact target list and the objects their previews resolved.
+ */
+async function executeTargets(
+  command: AnyCommand,
+  commandId: string,
+  tokens: string[],
+  targets: string[],
+  options: GlobalOptions,
+  env: RunEnvironment,
+): Promise<Outcome> {
+  const positional = command.args.find((spec) => spec.positional);
+  if (!positional) {
+    throw new CliError('USAGE', `"${commandId}" takes no target argument, so --targets does not apply`, {
+      hint: `Run \`tenantctl ${commandId} --help\` for its arguments.`,
+    });
+  }
+  const flag = `--${kebab(positional.name)}`;
+  // Shared arguments are checked once, so a mistake in them is one usage error rather than one per target.
+  const shared = parseArgs(
+    command.args.map((spec) =>
+      spec === positional
+        ? { ...spec, positional: false, required: false, default: undefined, choices: undefined }
+        : spec,
+    ),
+    tokens,
+  );
+  if (shared[positional.name] !== undefined) {
+    throw new CliError('USAGE', `--targets replaces ${flag}; list every target in --targets instead`);
+  }
+  // One progress panel per target would fight over the terminal; the list result is the progress report.
+  const ctx = createContext({ ...env, live: null, onSection: undefined }, options);
+  const argsFor = (target: string) => parseArgs(command.args, [`${flag}=${target}`, ...tokens]);
+  const attempt = async (target: string, fn: () => Promise<unknown>): Promise<TargetItem> => {
+    try {
+      return { target, ok: true, result: await fn() };
+    } catch (error) {
+      return { target, ok: false, error: toCliError(enrich(error, command, env.profile)).toJSON() };
+    }
+  };
+  const preview = async (args: Record<string, unknown>) =>
+    command.preview ? command.preview(ctx, args) : { command: commandId, args };
+
+  if (command.risk === 'read') {
+    return targetsOutcome(
+      await mapLimit(targets, READ_CONCURRENCY, (target) => attempt(target, () => command.run(ctx, argsFor(target)))),
+    );
+  }
+  if (options.dryRun) {
+    return targetsOutcome(
+      await mapLimit(targets, READ_CONCURRENCY, (target) =>
+        attempt(target, async () => ({
+          dryRun: true,
+          command: commandId,
+          risk: command.risk,
+          preview: await preview(argsFor(target)),
+        })),
+      ),
+    );
+  }
+  requireWrites(commandId, env);
+
+  if (command.risk === 'write') {
+    return targetsOutcome(
+      await mapLimit(targets, WRITE_CONCURRENCY, (target) =>
+        attempt(target, () => {
+          const args = argsFor(target);
+          return runAudited(command, ctx, auditFields(command, commandId, env, args), args);
+        }),
+      ),
+    );
+  }
+
+  const shown = await mapLimit(targets, READ_CONCURRENCY, (target) => attempt(target, () => preview(argsFor(target))));
+  const approved = shown.filter((item) => item.ok);
+  const leftOut = shown.filter((item) => !item.ok);
+  if (!approved.length) return targetsOutcome(shown);
+  const audits = new Map(approved.map(({ target }) => [target, auditFields(command, commandId, env, argsFor(target))]));
+  const tenant = env.profile.tenantId ?? env.profile.account?.tenantId;
+
+  if (effectiveConfirmMode(env.profile) === 'token') {
+    const binding: ConfirmBinding = {
+      command: commandId,
+      profile: env.profileName,
+      tenant,
+      args: shared,
+      targets: shown.map(({ target, ok, result }) => ({ target, id: ok ? previewTarget(result) : undefined })),
+    };
+    if (!options.confirm) {
+      const { token, expiresAt } = issueConfirmToken(binding);
+      for (const audit of audits.values()) appendAudit({ ...audit, outcome: 'confirmation_issued' });
+      return {
+        kind: 'confirm',
+        preview: {
+          targets: approved.map(({ target, result }) => ({ target, preview: result })),
+          ...(leftOut.length ? { leftOut: leftOut.map(({ target, error }) => ({ target, error })) } : {}),
+        },
+        token,
+        expiresAt,
+      };
+    }
+    verifyConfirmToken(options.confirm, binding);
+  }
+
+  const summary = bulkApprovalSummary(
+    commandId,
+    `${env.profileName}${tenant ? ` (${tenant})` : ''}`,
+    approved.map(({ target, result }) => ({ target, preview: result })),
+    leftOut.map(({ target, error }) => ({ target, error: { message: String(error?.message) } })),
+  );
+  try {
+    await ctx.requireApproval(summary);
+  } catch (error) {
+    if (error instanceof CliError && error.code === 'DENIED') {
+      for (const audit of audits.values()) appendAudit({ ...audit, outcome: 'denied' });
+    }
+    throw error;
+  }
+
+  const done = new Map(
+    (
+      await mapLimit(approved, WRITE_CONCURRENCY, ({ target, result }) =>
+        attempt(target, () => runAudited(command, ctx, audits.get(target) as AuditFields, argsFor(target), result)),
+      )
+    ).map((item) => [item.target, item]),
+  );
+  return targetsOutcome(shown.map((item) => done.get(item.target) ?? item));
+}
+
 /**
  * Parse, gate and run one command.
  *
@@ -228,6 +430,7 @@ export async function execute(
   options: GlobalOptions,
   env: RunEnvironment,
 ): Promise<Outcome> {
+  if (options.targets) return executeTargets(command, commandId, tokens, options.targets, options, env);
   const args = parseArgs(command.args, tokens);
   const ctx = createContext(env, options);
   const preview = async () => (command.preview ? command.preview(ctx, args) : { command: commandId, args });
@@ -241,22 +444,8 @@ export async function execute(
         result: { dryRun: true, command: commandId, risk: command.risk, preview: await preview() },
       };
     }
-    if (!writesEnabled(env.profile)) {
-      throw new CliError('WRITES_DISABLED', `"${commandId}" changes the tenant and writes are disabled`, {
-        hint:
-          'Writes are off by default. Ask the user before enabling them: export TENANTCTL_ALLOW_WRITES=1 for this ' +
-          'session, or `tenantctl config set allowWrites true` for the profile. Use --dry-run to preview meanwhile.',
-      });
-    }
-
-    const audit = {
-      command: commandId,
-      profile: env.profileName,
-      tenant: env.profile.tenantId ?? env.profile.account?.tenantId,
-      actor: env.profile.authMode === 'app' ? `app:${env.profile.clientId}` : env.profile.account?.username,
-      risk: command.risk,
-      args: redactArgs(command.args, args),
-    };
+    requireWrites(commandId, env);
+    const audit = auditFields(command, commandId, env, args);
 
     let approved: unknown;
     if (command.risk === 'destructive') {
@@ -288,14 +477,7 @@ export async function execute(
       approved = shown;
     }
 
-    try {
-      const result = await command.run(ctx, args, approved);
-      appendAudit({ ...audit, outcome: 'success' });
-      return { kind: 'result', result };
-    } catch (error) {
-      appendAudit({ ...audit, outcome: 'error', error: error instanceof Error ? error.message : String(error) });
-      throw error;
-    }
+    return { kind: 'result', result: await runAudited(command, ctx, audit, args, approved) };
   } catch (error) {
     throw enrich(error, command, env.profile);
   }

@@ -11,6 +11,11 @@ All notable changes are listed here. The format follows
 - `--stream` prints a report as it comes together, one JSON object per line: `{"event":"start","sections":[...]}`,
   then `{"event":"section","section":...,"ms":...,"data":...}` as each section lands, then the usual envelope on
   one line. In a terminal, reports show which sections are still loading on stderr while they run.
+- `--targets a,b,c` and `--targets-from <file|->` (one per line, `-` for stdin) run a command once per target, in
+  one go: `tenantctl intune devices restart --targets PC1,PC2,PC3`. The output lists `{ target, ok, result | error }`
+  per target and exits 1 if any failed; one target failing never stops the others. A destructive change previews
+  every target and asks for approval once for the whole list, leaving out (and naming) targets that could not be
+  found. In `confirmMode token` one confirm token covers the whole list.
 
 ### Changed
 

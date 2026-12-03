@@ -81,6 +81,9 @@ Several tenants: `tenantctl --profile <name> config init --tenant <domain>`, the
 - An agent can't switch this off: environment variables can only make approval stricter, and lowering it needs
   your approval too. For unattended automation, `confirmMode token` replaces the person with a two-step confirm
   token.
+- `--targets a,b,c` (or `--targets-from <file|->`, one per line) runs a command for each target in one go. A
+  destructive change previews every target first and asks you once for the whole list; targets that can't be found
+  are left out and listed in the prompt.
 - Every change attempt is written to `audit.jsonl` in the config folder: `tenantctl config audit-log`.
 
 ## Using it with an AI agent
@@ -122,6 +125,9 @@ Reports (`troubleshoot ...`) wait up to `--budget` seconds (default 10, `0` for 
 loading then is listed under `unavailable` with code `TIMEOUT` instead of holding up the answer. In a terminal they
 show which sections are still loading on stderr; `--stream` prints JSON lines instead (`start`, then a `section` event
 as each lands, then the result envelope on one line) for tools that draw the report as it fills in.
+
+With `--targets`, `data` holds one `{ target, ok, result | error }` item per target in the order given; the exit code
+is 1 when any target failed.
 
 ```json
 { "ok": true, "command": "intune devices list", "data": [ ... ], "meta": { "count": 50, "truncated": true } }

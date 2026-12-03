@@ -295,3 +295,78 @@ export function approvalSummary(commandId: string, profileLabel: string, preview
   if (detail.length) lines.push('', ...detail);
   return lines.join('\n');
 }
+
+/** Lines a summary for several targets keeps: one per target, per distinct warning, per target left out. */
+const TARGET_LINES = 20;
+const WARNING_LINES = 8;
+const LEFT_OUT_LINES = 5;
+
+/** At most `max` lines, the last one saying how many more there are. */
+function capped(lines: string[], max: number, more: (hidden: number) => string): string[] {
+  return lines.length > max ? [...lines.slice(0, max - 1), more(lines.length - (max - 1))] : lines;
+}
+
+export interface ApprovalTarget {
+  target: string;
+  preview: unknown;
+}
+
+export interface LeftOutTarget {
+  target: string;
+  error: { message: string };
+}
+
+/**
+ * One approval for a change to several targets (`--targets`): what happens to each (its preview's action, else the
+ * target as given), the tenant and command, each distinct warning, and the targets left out because their preview
+ * failed (not found, ambiguous, unsupported). Long lists are cut so the dialog stays on screen.
+ */
+export function bulkApprovalSummary(
+  commandId: string,
+  profileLabel: string,
+  approved: readonly ApprovalTarget[],
+  leftOut: readonly LeftOutTarget[],
+): string {
+  const actions = approved.map(({ target, preview }) => {
+    const action = isFields(preview) && typeof preview.action === 'string' ? preview.action : target;
+    return `${INDENT}- ${scalar(action)}`;
+  });
+  const lines = [
+    `${approved.length} target${approved.length === 1 ? '' : 's'}:`,
+    ...capped(actions, TARGET_LINES, (hidden) => `${INDENT}… and ${hidden} more; add --dry-run to see every preview`),
+    '',
+    `Tenant: ${profileLabel}`,
+    `Command: tenantctl ${commandId}`,
+  ];
+  const warnings = [
+    ...new Set(
+      approved.flatMap(({ preview }) =>
+        isFields(preview) && Array.isArray(preview.warnings)
+          ? preview.warnings.filter((w): w is string => typeof w === 'string')
+          : [],
+      ),
+    ),
+  ];
+  if (warnings.length) {
+    lines.push(
+      '',
+      ...capped(
+        warnings.map((w) => `Warning: ${w}`),
+        WARNING_LINES,
+        (hidden) => `… and ${hidden} more warnings; add --dry-run to see them`,
+      ),
+    );
+  }
+  if (leftOut.length) {
+    lines.push(
+      '',
+      `Left out (${leftOut.length}), nothing will change for:`,
+      ...capped(
+        leftOut.map(({ target, error }) => `${INDENT}- ${scalar(target)}: ${scalar(error.message)}`),
+        LEFT_OUT_LINES,
+        (hidden) => `${INDENT}… and ${hidden} more`,
+      ),
+    );
+  }
+  return lines.join('\n');
+}

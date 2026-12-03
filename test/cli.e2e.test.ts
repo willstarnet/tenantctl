@@ -92,6 +92,27 @@ describe('tenantctl CLI end to end', () => {
     expect((await cli(['nosuch', '--json'])).code).toBe(2);
   });
 
+  test('--targets runs per target, reports each and exits 1 when any failed', async () => {
+    const { stdout, code } = await cli([
+      'graph',
+      'get',
+      '--targets',
+      '/users,/nope',
+      '--fields',
+      'target,ok,error.code',
+    ]);
+    expect(code).toBe(1);
+    expect(JSON.parse(stdout)).toMatchObject({
+      ok: true,
+      data: [
+        { target: '/users', ok: true },
+        { target: '/nope', ok: false, 'error.code': 'NOT_FOUND' },
+      ],
+      meta: { count: 2 },
+    });
+    expect((await cli(['config', 'audit-log', '--targets', 'x', '--json'])).code).toBe(2);
+  });
+
   test('writes are refused until enabled, then need the previewed confirm token', async () => {
     const refused = await cli(['graph', 'delete', '/groups/g1', '--json']);
     expect(refused.code).toBe(7);
