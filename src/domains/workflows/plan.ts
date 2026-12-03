@@ -50,18 +50,34 @@ function message(error: unknown): string {
 }
 
 /**
- * Run `plan` (rebuilt from current state) limited to what was approved: a step that has since become a no-op is
- * reported done, a step whose detail changed (another rule, another group appeared) is not run, so nothing happens
- * that the person did not see. Without an approved preview (direct calls), every step runs.
+ * Steps a plan builder could not evaluate this time (the state they depend on could not be read), by step key, with
+ * why. An approved step that is missing from the rebuilt plan for this reason was not done and must not be
+ * reported as done.
  */
-export async function runPlan(ctx: Context, plan: PlanStep[], approved?: unknown): Promise<StepResult[]> {
+export type UncheckedSteps = ReadonlyMap<string, string>;
+
+/**
+ * Run `plan` (rebuilt from current state) limited to what was approved: a step that has since become a no-op is
+ * reported done, a step whose detail changed (another rule, another group appeared) is not run, and a step whose
+ * state could not be read again (`unchecked`) is reported failed, so nothing happens that the person did not see and
+ * nothing is reported done that was not. Without an approved preview (direct calls), every step runs.
+ */
+export async function runPlan(
+  ctx: Context,
+  plan: PlanStep[],
+  approved?: unknown,
+  unchecked: UncheckedSteps = new Map(),
+): Promise<StepResult[]> {
   const shown = approvedSteps(approved);
   const results = new Map<string, StepResult>();
   const order = (shown ?? plan).map((s) => s.step);
   const todo: PlanStep[] = [];
   for (const wanted of shown ?? plan) {
     const current = plan.find((p) => p.step === wanted.step);
-    if (!current) results.set(wanted.step, { step: wanted.step, ok: true, note: 'Nothing left to do' });
+    const reason = unchecked.get(wanted.step);
+    if (!current && reason) {
+      results.set(wanted.step, { step: wanted.step, ok: false, error: `Could not re-check: ${reason}; not run.` });
+    } else if (!current) results.set(wanted.step, { step: wanted.step, ok: true, note: 'Nothing left to do' });
     else if (current.detail !== wanted.detail) {
       results.set(wanted.step, {
         step: wanted.step,

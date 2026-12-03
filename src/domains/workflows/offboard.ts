@@ -113,6 +113,35 @@ function batchFailures<T>(items: T[], results: { error?: CliError }[], label: (i
 }
 
 /**
+ * Direct groups whose membership carries a licence: the group that assigns it, or a group nested inside it (the
+ * licence then names the parent). A group whose ancestry cannot be read counts as carrying one, so a licence is never
+ * dropped by accident.
+ */
+async function licenceCarryingGroups(
+  ctx: Context,
+  groups: MemberGroup[],
+  licensing: ReadonlySet<string>,
+): Promise<Set<string>> {
+  const carrying = new Set(groups.filter((g) => licensing.has(g.id)).map((g) => g.id));
+  if ([...licensing].every((id) => carrying.has(id))) return carrying;
+  const candidates = groups.filter((g) => !carrying.has(g.id));
+  const results = await ctx.graph.batch<{ value?: { id: string }[]; '@odata.nextLink'?: string }>(
+    candidates.map((g) => ({
+      path: `/groups/${seg(g.id)}/transitiveMemberOf/microsoft.graph.group`,
+      query: { $select: 'id' },
+    })),
+  );
+  candidates.forEach((g, i) => {
+    const result = results[i];
+    const parents = result?.body?.value;
+    if (result?.error || !parents || result.body?.['@odata.nextLink'] || parents.some((p) => licensing.has(p.id))) {
+      carrying.add(g.id);
+    }
+  });
+  return carrying;
+}
+
+/**
  * The leaver checklist built from current state. Order matters: the mailbox becomes shared (and the manager gets
  * it) before any licence goes, because a user mailbox without a licence is deleted after 30 days.
  */
@@ -143,6 +172,8 @@ async function planOffboarding(ctx: Context, args: OffboardArgs) {
 
   const steps: PlanStep[] = [];
   const warnings: string[] = [];
+  /** Steps this build could not evaluate, so a run never reports them done (see `runPlan`). */
+  const unchecked = new Map<string, string>();
   const q = shellQuote(upn);
   const handover = manager && manager.id !== user.id ? manager : null;
   if (!handover) warnings.push('No manager to hand the mailbox and OneDrive to: pass --manager <user> to include it.');
@@ -164,9 +195,14 @@ async function planOffboarding(ctx: Context, args: OffboardArgs) {
   const mailbox = isSettledError(state.mailbox) ? null : state.mailbox;
   let licenceSafe = !isSettledError(state.mailbox);
   if (isSettledError(state.mailbox)) {
+    const reason = `mailbox unreadable (${state.mailbox.error.message})`;
+    for (const step of ['convert-mailbox', 'grant-mailbox-access', 'forward-mail', 'hide-from-address-list']) {
+      unchecked.set(step, reason);
+    }
+    unchecked.set('remove-licences', reason);
     warnings.push(
-      `Could not read the mailbox (${state.mailbox.error.message}): mailbox steps and licence removal are left out ` +
-        'so the mailbox is not lost. Fix the Exchange connection and run again.',
+      `Could not read the mailbox (${state.mailbox.error.message}): mailbox steps, licence removal and groups that ` +
+        'assign licences are left out so the mailbox is not lost. Fix the Exchange connection and run again.',
     );
   } else if (!mailbox && forwardTo) {
     warnings.push(`${upn} has no mailbox: --forward-to is ignored.`);
@@ -178,12 +214,14 @@ async function planOffboarding(ctx: Context, args: OffboardArgs) {
       converts = true;
       steps.push({
         step: 'convert-mailbox',
-        detail: `Convert ${box} to a shared mailbox${mailbox.state.sizeGb !== null ? ` (${mailbox.state.sizeGb} GB)` : ''}`,
+        // No size here: the detail binds approval and tokens, and the size moves with every new message.
+        detail: `Convert ${box} to a shared mailbox`,
         exo: [{ cmdlet: 'Set-Mailbox', params: { Identity: box, Type: 'Shared' } }],
       });
     }
     if (sharedMailboxNeedsLicense(mailbox.state)) {
       licenceSafe = false;
+      unchecked.set('remove-licences', 'the mailbox now keeps its licences (over 50 GB, archive or hold)');
       warnings.push(
         'The mailbox is over 50 GB, has an archive or is on hold, so it keeps its licences after conversion. ' +
           `Remove the others by hand: tenantctl entra users license remove ${q} --sku <sku>`,
@@ -225,6 +263,9 @@ async function planOffboarding(ctx: Context, args: OffboardArgs) {
   // Groups: dynamic and AD-synced memberships cannot be removed here.
   const groups = isSettledError(state.groups) ? [] : state.groups;
   if (isSettledError(state.groups)) {
+    const reason = `group memberships unreadable (${state.groups.error.message})`;
+    unchecked.set('remove-groups', reason);
+    unchecked.set('remove-distribution-lists', reason);
     warnings.push(
       `Could not read group memberships (${state.groups.error.message}); remove them by hand: ` +
         `tenantctl entra users groups ${q}`,
@@ -250,6 +291,7 @@ async function planOffboarding(ctx: Context, args: OffboardArgs) {
 
   if (handover) {
     if (isSettledError(state.drive)) {
+      unchecked.set('grant-onedrive-access', `OneDrive unreadable (${state.drive.error.message})`);
       warnings.push(
         `Could not read the OneDrive (${state.drive.error.message}); hand it over with ` +
           `tenantctl sharepoint onedrive grant ${q} ${shellQuote(handover.userPrincipalName)}`,
@@ -270,24 +312,34 @@ async function planOffboarding(ctx: Context, args: OffboardArgs) {
     }
   }
 
-  const removedGroupIds = new Set(graphGroups.map((g) => g.id));
+  // Group-assigned licences go with the membership: those groups follow the same rule as direct licences (after
+  // the conversion, and not at all when the mailbox must keep its licences or could not be read).
   const states = user.licenseAssignmentStates ?? [];
-  const groupLicensed = states.some((s) => s.assignedByGroup && removedGroupIds.has(s.assignedByGroup));
+  const licensing = new Set(states.flatMap((s) => (s.assignedByGroup ? [s.assignedByGroup] : [])));
+  const carrying = licensing.size ? await licenceCarryingGroups(ctx, graphGroups, licensing) : new Set<string>();
+  const keptForLicence = licenceSafe ? [] : graphGroups.filter((g) => carrying.has(g.id));
+  const leaving = graphGroups.filter((g) => !keptForLicence.includes(g));
+  if (keptForLicence.length) {
+    warnings.push(
+      `Left in groups that give it licences, so the mailbox keeps them: ${names(keptForLicence)}. Remove them by ` +
+        'hand once the mailbox no longer needs a licence.',
+    );
+  }
+  const removedGroupIds = new Set(leaving.map((g) => g.id));
   const convertFirst = converts
     ? { step: 'convert-mailbox', reason: 'a user mailbox that loses its licence is deleted after 30 days.' }
     : undefined;
-  if (graphGroups.length) {
+  if (leaving.length) {
     steps.push({
       step: 'remove-groups',
-      detail: `Remove from ${graphGroups.length} group(s): ${names(graphGroups)}`,
+      detail: `Remove from ${leaving.length} group(s): ${names(leaving)}`,
       run: async () => {
         const results = await ctx.graph.batch(
-          graphGroups.map((g) => ({ method: 'DELETE', path: `/groups/${seg(g.id)}/members/${seg(user.id)}/$ref` })),
+          leaving.map((g) => ({ method: 'DELETE', path: `/groups/${seg(g.id)}/members/${seg(user.id)}/$ref` })),
         );
-        batchFailures(graphGroups, results, (g) => g.displayName);
+        batchFailures(leaving, results, (g) => g.displayName);
       },
-      // Group-assigned licences go with the membership, so the same rule as for direct licences applies.
-      ...(groupLicensed && convertFirst ? { needs: convertFirst } : {}),
+      ...(convertFirst && leaving.some((g) => carrying.has(g.id)) ? { needs: convertFirst } : {}),
     });
   }
 
@@ -315,6 +367,7 @@ async function planOffboarding(ctx: Context, args: OffboardArgs) {
   }
 
   if (isSettledError(state.devices)) {
+    unchecked.set('retire-devices', `Intune devices unreadable (${state.devices.error.message})`);
     warnings.push(
       `Could not list Intune devices (${state.devices.error.message}); retire them by hand: ` +
         `tenantctl intune devices list --user ${q}`,
@@ -342,7 +395,14 @@ async function planOffboarding(ctx: Context, args: OffboardArgs) {
         'or those steps fail and the next sync undoes them.',
     );
   }
-  return { user, manager: handover, steps, warnings };
+  return {
+    user,
+    manager: handover,
+    mailboxSizeGb: mailbox?.state.sizeGb ?? null,
+    steps,
+    warnings,
+    unchecked,
+  };
 }
 
 const PERSON_ARG_HINT = 'UPN, email, display name or object id.';
@@ -413,6 +473,7 @@ export const commands: AnyCommand[] = [
         targetId: plan.user.id,
         user: { id: plan.user.id, displayName: plan.user.displayName, userPrincipalName: plan.user.userPrincipalName },
         manager: plan.manager?.userPrincipalName ?? null,
+        mailboxSizeGb: plan.mailboxSizeGb,
         action: planAction('Offboard', plan.user.userPrincipalName, plan.steps),
         steps: shownSteps(plan.steps),
         warnings: plan.warnings,
@@ -421,7 +482,7 @@ export const commands: AnyCommand[] = [
     async run(ctx, args, approved) {
       const plan = await planOffboarding(ctx, args);
       requireApprovedTarget(approved, plan.user.id, 'user');
-      const results = await runPlan(ctx, plan.steps, approved);
+      const results = await runPlan(ctx, plan.steps, approved, plan.unchecked);
       const upn = plan.user.userPrincipalName;
       return {
         user: { id: plan.user.id, displayName: plan.user.displayName, userPrincipalName: upn },

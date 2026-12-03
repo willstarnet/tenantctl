@@ -323,6 +323,27 @@ describe('contain user', () => {
     expect((error as CliError).code).toBe('DENIED');
     expect(exo.steps.every((s: ExoStep) => s.cmdlet.startsWith('Get-'))).toBe(true);
   });
+
+  test('a step whose state cannot be read again at run time is reported failed, not done', async () => {
+    let reads = 0;
+    const routes = routesFor(true).map((route) =>
+      String(route.path).endsWith('messageRules')
+        ? { ...route, reply: () => (reads++ === 0 ? (route.reply as MockReply) : graphError(403, 'x', 'Denied')) }
+        : route,
+    );
+    const { outcome, calls } = await runCommand(cmd('contain user'), [UPN, '--skip-password'], writable(routes), {
+      ...runOnce,
+      exo: forwardingExo(null),
+    });
+    if (outcome.kind !== 'result') throw new Error('expected a result');
+    const run = outcome.result as { steps: { step: string; ok: boolean; error?: string }[]; warnings?: string[] };
+    expect(run.steps.find((s) => s.step === 'disable-inbox-rules')).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('Could not re-check'),
+    });
+    expect(writes(calls).some((c) => c.path.includes('messageRules'))).toBe(false);
+    expect(run.warnings?.join(' ')).toContain('Could not read inbox rules');
+  });
 });
 
 describe('offboard user', () => {
@@ -483,5 +504,45 @@ describe('offboard user', () => {
       exo.steps.filter((s) => s.cmdlet === 'Remove-DistributionGroupMember').map((s) => s.params?.Identity),
     ).toEqual(['finance@contoso.com']);
     expect(run.verdict).toStartWith(`Offboarded ${UPN} partly:`);
+  });
+
+  test('groups that assign licences stay when the mailbox is unreadable or must keep its licences', async () => {
+    const licensedByGroup = (routes: MockRoute[]) =>
+      routes.map((route) =>
+        route.path === `/users/${UPN}`
+          ? {
+              ...route,
+              reply: {
+                body: {
+                  ...((route.reply as MockReply).body as object),
+                  assignedLicenses: [{ skuId: E3 }],
+                  licenseAssignmentStates: [{ skuId: E3, assignedByGroup: 'g-sec' }],
+                },
+              },
+            }
+          : route,
+      );
+    const state = { accountEnabled: true, mailboxType: 'UserMailbox', hidden: false, managerHasAccess: true };
+    const { routes } = leaver(state);
+
+    const unreadable = fakeExo(() => {
+      throw new Error('Connecting to Exchange Online failed');
+    });
+    const blind = await result<{ preview: { steps: { step: string; detail: string }[]; warnings: string[] } }>(
+      runCommand(cmd('offboard user'), [UPN], licensedByGroup(routes), { dryRun: true, exo: unreadable }),
+    );
+    expect(blind.preview.steps.map((s) => s.step)).not.toContain('remove-groups');
+    expect(blind.preview.warnings.join(' ')).toContain('Finance');
+
+    const archived = fakeExo((step) =>
+      step.cmdlet === 'Get-Mailbox'
+        ? [{ PrimarySmtpAddress: UPN, RecipientTypeDetails: 'UserMailbox', ArchiveStatus: 'Active', InPlaceHolds: [] }]
+        : [],
+    );
+    const kept = await result<{ preview: { steps: { step: string; detail: string }[] } }>(
+      runCommand(cmd('offboard user'), [UPN], licensedByGroup(routes), { dryRun: true, exo: archived }),
+    );
+    expect(kept.preview.steps.map((s) => s.step)).not.toContain('remove-groups');
+    expect(kept.preview.steps.map((s) => s.step)).not.toContain('remove-licences');
   });
 });

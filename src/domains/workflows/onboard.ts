@@ -128,9 +128,14 @@ export const commands: AnyCommand[] = [
         forceChange: true,
         usageLocation: usageLocation ?? undefined,
       });
+      // The account exists from here on: whatever fails next is reported next to the password, never thrown, or the
+      // only copy of the password would be lost with the error.
       const [managerResult, applied] = await Promise.all([
         manager ? trySetManager(ctx, created, manager) : undefined,
-        applyClone(ctx, created.id, plan, NEW_USER_RETRY_MS),
+        applyClone(ctx, created.id, plan, NEW_USER_RETRY_MS).catch((error: unknown) => ({
+          error: `Copying groups and licenses failed: ${error instanceof Error ? error.message : String(error)}`,
+          hint: `Run \`tenantctl entra users clone-access --from ${shellQuote(source.user.userPrincipalName)} --to ${shellQuote(created.userPrincipalName)}\` to finish.`,
+        })),
       ]);
       return compact({
         user: { ...who(created), usageLocation },

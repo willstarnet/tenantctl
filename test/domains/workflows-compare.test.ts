@@ -445,4 +445,22 @@ describe('onboard user', () => {
       summary: { groupsAdded: 3, licensesAssigned: 1, failed: 0 },
     });
   });
+
+  test('the password is returned even when copying access fails after the user was created', async () => {
+    const created = { id: 'new-id', displayName: 'Sam Lee', userPrincipalName: NEW_UPN, mail: null };
+    const routes = [
+      ...cloneRoutes(),
+      { method: 'POST', path: '/users', reply: { status: 201, body: created } },
+      { method: 'PUT', path: '/users/new-id/manager/$ref', reply: { status: 204 } },
+      { method: 'POST', path: '/$batch', reply: { status: 500, body: { error: { code: 'x', message: 'Boom' } } } },
+      { method: 'POST', path: '/users/new-id/assignLicense', reply: { body: {} } },
+    ];
+    const { outcome } = await runCommand(onboard, argv, routes, { allowWrites: true });
+    if (outcome.kind !== 'result') throw new Error('expected a result');
+    expect(outcome.result).toMatchObject({
+      user: { id: 'new-id' },
+      temporaryPassword: expect.any(String),
+      error: expect.stringContaining('Copying groups and licenses failed'),
+    });
+  });
 });

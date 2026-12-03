@@ -60,6 +60,7 @@ async function planContainment(ctx: Context, args: ContainArgs, secrets: Secrets
   const userPath = `/users/${seg(user.id)}`;
   const steps: PlanStep[] = [];
   const warnings: string[] = [];
+  const unchecked = new Map<string, string>();
 
   if (!args.keepEnabled && user.accountEnabled !== false) {
     steps.push({
@@ -86,6 +87,7 @@ async function planContainment(ctx: Context, args: ContainArgs, secrets: Secrets
   });
 
   if (isSettledError(state.forwarding)) {
+    unchecked.set('clear-forwarding', `mailbox forwarding unreadable (${state.forwarding.error.message})`);
     warnings.push(
       `Could not check mailbox forwarding (${state.forwarding.error.message}); check it with ` +
         `tenantctl exchange forwarding ${shellQuote(upn)}`,
@@ -101,6 +103,7 @@ async function planContainment(ctx: Context, args: ContainArgs, secrets: Secrets
   }
 
   if (isSettledError(state.rules)) {
+    unchecked.set('disable-inbox-rules', `inbox rules unreadable (${state.rules.error.message})`);
     warnings.push(
       `Could not read inbox rules (${state.rules.error.message}); check them with ` +
         `tenantctl exchange rules list ${shellQuote(upn)}`,
@@ -137,7 +140,7 @@ async function planContainment(ctx: Context, args: ContainArgs, secrets: Secrets
         'password writeback), or those steps fail and the next sync undoes them.',
     );
   }
-  return { user, steps, warnings };
+  return { user, steps, warnings, unchecked };
 }
 
 const USER_ARG = {
@@ -198,13 +201,14 @@ export const commands: AnyCommand[] = [
       const secrets: Secrets = {};
       const plan = await planContainment(ctx, args, secrets);
       requireApprovedTarget(approved, plan.user.id, 'user');
-      const results = await runPlan(ctx, plan.steps, approved);
+      const results = await runPlan(ctx, plan.steps, approved, plan.unchecked);
       const upn = plan.user.userPrincipalName;
       return compact({
         user: identity(plan.user),
         verdict: planVerdict('Contained', upn, results),
         steps: results,
         temporaryPassword: secrets.password,
+        warnings: plan.warnings.length ? plan.warnings : undefined,
         note: secrets.password
           ? 'temporaryPassword is shown once: give it to the user over a channel the attacker cannot read.'
           : undefined,
