@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { appendFileSync, chmodSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { configDir, ensureConfigDir, writePrivateFile } from './config.ts';
@@ -15,17 +15,35 @@ export interface ConfirmBinding {
   args: Record<string, unknown>;
   /** Id of the object the preview resolved (`targetId`), so a token cannot act on a different object later. */
   target?: string;
+  /** Digest of the preview's plan (`steps`), so a token cannot run steps the agent was never shown. */
+  plan?: string;
   /**
-   * `--targets`: every target as given, in order, with the id its preview resolved (none when it was left out), so
-   * the token covers exactly this list and these objects.
+   * `--targets`: every target as given, in order, whether its preview succeeded (a target left out stays left out),
+   * the id it resolved and its plan digest, so the token covers exactly this list, these objects and these plans.
    */
-  targets?: readonly { target: string; id?: string }[];
+  targets?: readonly { target: string; ok: boolean; id?: string; plan?: string }[];
 }
 
 /** The `targetId` a destructive preview reports, so approval binds to the exact object it showed. */
 export function previewTarget(shown: unknown): string | undefined {
   if (typeof shown !== 'object' || shown === null || !('targetId' in shown)) return undefined;
   return typeof shown.targetId === 'string' ? shown.targetId : undefined;
+}
+
+/**
+ * Digest of a multi-step plan preview (`steps: [{ step, detail }]`, see `workflows/plan.ts`): a plan that gained,
+ * lost or changed a step between the token and `--confirm` no longer matches. Undefined for previews without steps.
+ */
+export function planDigest(shown: unknown): string | undefined {
+  if (typeof shown !== 'object' || shown === null || !('steps' in shown) || !Array.isArray(shown.steps)) {
+    return undefined;
+  }
+  const steps = shown.steps.map((s: unknown) =>
+    typeof s === 'object' && s !== null
+      ? { step: (s as Record<string, unknown>).step, detail: (s as Record<string, unknown>).detail }
+      : s,
+  );
+  return createHash('sha256').update(canonical(steps)).digest('base64url').slice(0, 22);
 }
 
 /**

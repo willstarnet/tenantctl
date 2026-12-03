@@ -8,7 +8,7 @@ import { execute, type Outcome } from '../src/core/execute.ts';
 import { auditLogPath, requireApprovedTarget } from '../src/core/safety.ts';
 import { loadTargets, type TargetsResult } from '../src/core/targets.ts';
 import { type AnyCommand, defineCommand } from '../src/core/types.ts';
-import { tempConfigDir } from './helpers/graphMock.ts';
+import { runCommand, tempConfigDir } from './helpers/graphMock.ts';
 
 /** Devices the fake commands know; anything else is NOT_FOUND, `pc3` fails when acted on. */
 const DEVICES: Record<string, string> = { pc1: 'id-1', pc2: 'id-2', pc3: 'id-3' };
@@ -284,6 +284,67 @@ describe('--targets', () => {
     expect(items(done.outcome).map((item) => item.ok)).toEqual([true, false, true]);
     expect(acted.sort()).toEqual(['pc1', 'pc2']);
   });
+
+  test('a target left out of a token stays left out, even once it resolves', async () => {
+    const profile = { confirmMode: 'token' } as const;
+    const first = await run(wipe, ['pc1', 'pc9'], { profile });
+    if (first.outcome.kind !== 'confirm') throw new Error('Expected a confirmation');
+    DEVICES.pc9 = 'id-9';
+    try {
+      await expect(run(wipe, ['pc1', 'pc9'], { profile, confirm: first.outcome.token })).rejects.toMatchObject({
+        code: 'CONFIRM_INVALID',
+      });
+    } finally {
+      delete DEVICES.pc9;
+    }
+    expect(acted).toEqual([]);
+  });
+
+  test('two names for one object are changed once', async () => {
+    DEVICES['pc1-alias'] = 'id-1';
+    try {
+      const { outcome, summaries } = await run(wipe, ['pc1', 'pc1-alias']);
+      expect(acted).toEqual(['pc1']);
+      expect(summaries[0]).toContain('1 target:');
+      expect(items(outcome)[1]).toMatchObject({ target: 'pc1-alias', ok: false, error: { code: 'DUPLICATE' } });
+    } finally {
+      delete DEVICES['pc1-alias'];
+    }
+  });
+
+  test('a token does not cover a plan that changed after it was issued', async () => {
+    let detail = 'Disable 1 inbox rule';
+    const contain = defineCommand({
+      domain: 'test',
+      name: 'contain',
+      summary: 'Contain',
+      args: [DEVICE_ARG],
+      risk: 'destructive',
+      permissions: {},
+      async preview(_ctx, args) {
+        return { action: `Contain ${args.device}`, targetId: idOf(args.device), steps: [{ step: 'rules', detail }] };
+      },
+      async run(_ctx, args) {
+        acted.push(args.device);
+        return {};
+      },
+    });
+    const profile = { confirmMode: 'token' } as const;
+    const first = await run(contain, ['pc1'], { profile });
+    if (first.outcome.kind !== 'confirm') throw new Error('Expected a confirmation');
+    detail = 'Disable 2 inbox rules';
+    await expect(run(contain, ['pc1'], { profile, confirm: first.outcome.token })).rejects.toMatchObject({
+      code: 'CONFIRM_INVALID',
+    });
+
+    const single = await runCommand(contain, ['pc1'], [], { allowWrites: true });
+    if (single.outcome.kind !== 'confirm') throw new Error('Expected a confirmation');
+    detail = 'Disable 3 inbox rules';
+    await expect(
+      runCommand(contain, ['pc1'], [], { allowWrites: true, confirm: single.outcome.token }),
+    ).rejects.toMatchObject({ code: 'CONFIRM_INVALID' });
+    expect(acted).toEqual([]);
+  });
 });
 
 describe('bulk approval summary', () => {
@@ -293,7 +354,7 @@ describe('bulk approval summary', () => {
       preview: { action: `Wipe pc${i}`, warnings: ['Wiping erases every file.'] },
     }));
     const leftOut = Array.from({ length: 7 }, (_, i) => ({ target: `x${i}`, error: { message: 'Not found' } }));
-    const lines = bulkApprovalSummary('intune devices wipe', 'prod', approved, leftOut).split('\n');
+    const lines = bulkApprovalSummary('intune devices wipe', 'prod', {}, approved, leftOut).split('\n');
     expect(lines[0]).toBe('30 targets:');
     expect(lines).toContain('  - Wipe pc18');
     expect(lines).not.toContain('  - Wipe pc19');
@@ -302,5 +363,18 @@ describe('bulk approval summary', () => {
     expect(lines).toContain('Left out (7), nothing will change for:');
     expect(lines).toContain('  … and 3 more');
     expect(lines.length).toBeLessThan(40);
+  });
+
+  test('shared arguments, and the preview of targets without an action sentence, are shown', () => {
+    const summary = bulkApprovalSummary(
+      'graph patch',
+      'prod',
+      { path: undefined, body: '{"accountEnabled":false}', beta: true, force: false },
+      [{ target: '/users/a@x.com', preview: { method: 'PATCH', url: 'https://graph/v1.0/users/a@x.com' } }],
+      [],
+    );
+    expect(summary).toContain('  - /users/a@x.com\n    Method: PATCH');
+    expect(summary).toContain('For every target:\n  Body: {"accountEnabled":false}\n  Beta: yes');
+    expect(summary).not.toContain('Force');
   });
 });

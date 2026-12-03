@@ -12,6 +12,7 @@ import {
   type AuditEntry,
   type ConfirmBinding,
   issueConfirmToken,
+  planDigest,
   previewTarget,
   redactArgs,
   verifyConfirmToken,
@@ -381,7 +382,25 @@ async function executeTargets(
     );
   }
 
-  const shown = await mapLimit(targets, READ_CONCURRENCY, (target) => attempt(target, () => preview(argsFor(target))));
+  const previewed = await mapLimit(targets, READ_CONCURRENCY, (target) =>
+    attempt(target, () => preview(argsFor(target))),
+  );
+  // Two names for one object (a UPN and its id) would run the change twice, concurrently: keep the first.
+  const firstFor = new Map<string, string>();
+  const shown = previewed.map((item): TargetItem => {
+    const id = item.ok ? previewTarget(item.result) : undefined;
+    if (!id) return item;
+    const first = firstFor.get(id);
+    if (first === undefined) {
+      firstFor.set(id, item.target);
+      return item;
+    }
+    return {
+      target: item.target,
+      ok: false,
+      error: { code: 'DUPLICATE', message: `Same object as ${first}; it is changed once, as ${first}` },
+    };
+  });
   const approved = shown.filter((item) => item.ok);
   const leftOut = shown.filter((item) => !item.ok);
   if (!approved.length) return targetsOutcome(shown);
@@ -394,7 +413,12 @@ async function executeTargets(
       profile: env.profileName,
       tenant,
       args: shared,
-      targets: shown.map(({ target, ok, result }) => ({ target, id: ok ? previewTarget(result) : undefined })),
+      targets: shown.map(({ target, ok, result }) => ({
+        target,
+        ok,
+        id: ok ? previewTarget(result) : undefined,
+        plan: ok ? planDigest(result) : undefined,
+      })),
     };
     if (!options.confirm) {
       const { token, expiresAt } = issueConfirmToken(binding);
@@ -415,6 +439,7 @@ async function executeTargets(
   const summary = bulkApprovalSummary(
     commandId,
     `${env.profileName}${tenant ? ` (${tenant})` : ''}`,
+    redactArgs(command.args, shared),
     approved.map(({ target, result }) => ({ target, preview: result })),
     leftOut.map(({ target, error }) => ({ target, error: { message: String(error?.message) } })),
   );
@@ -474,6 +499,7 @@ export async function execute(
     if (command.risk === 'destructive') {
       const shown = await preview();
       const target = previewTarget(shown);
+      const plan = planDigest(shown);
       if (effectiveConfirmMode(env.profile) === 'token') {
         const binding: ConfirmBinding = {
           command: commandId,
@@ -481,6 +507,7 @@ export async function execute(
           tenant: audit.tenant,
           args,
           ...(target ? { target } : {}),
+          ...(plan ? { plan } : {}),
         };
         if (!options.confirm) {
           const { token, expiresAt } = issueConfirmToken(binding);

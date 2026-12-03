@@ -316,28 +316,48 @@ export interface LeftOutTarget {
   error: { message: string };
 }
 
+/** Detail lines shown under a target whose preview has no `action` sentence (raw `graph patch` and the like). */
+const PREVIEW_LINES = 3;
+
 /**
  * One approval for a change to several targets (`--targets`): what happens to each (its preview's action, else the
- * target as given), the tenant and command, each distinct warning, and the targets left out because their preview
- * failed (not found, ambiguous, unsupported). Long lists are cut so the dialog stays on screen.
+ * target with the first lines of its preview), the arguments every target shares, the tenant and command, each
+ * distinct warning, and the targets left out because their preview failed (not found, ambiguous, duplicate). Long
+ * lists are cut so the dialog stays on screen.
  */
 export function bulkApprovalSummary(
   commandId: string,
   profileLabel: string,
+  shared: Readonly<Record<string, unknown>>,
   approved: readonly ApprovalTarget[],
   leftOut: readonly LeftOutTarget[],
 ): string {
   const actions = approved.map(({ target, preview }) => {
-    const action = isFields(preview) && typeof preview.action === 'string' ? preview.action : target;
-    return `${INDENT}- ${scalar(action)}`;
+    if (isFields(preview) && typeof preview.action === 'string') return `${INDENT}- ${scalar(preview.action)}`;
+    const detail: string[] = [];
+    if (isFields(preview)) {
+      renderFields(
+        Object.fromEntries(Object.entries(preview).filter(([key]) => !Object.hasOwn(HEADER_KEYS, key))),
+        2,
+        detail,
+      );
+    } else {
+      renderField('Details', preview, 2, detail);
+    }
+    return [`${INDENT}- ${scalar(target)}`, ...capped(detail, PREVIEW_LINES, () => `${INDENT.repeat(2)}…`)].join('\n');
   });
   const lines = [
     `${approved.length} target${approved.length === 1 ? '' : 's'}:`,
     ...capped(actions, TARGET_LINES, (hidden) => `${INDENT}… and ${hidden} more; add --dry-run to see every preview`),
-    '',
-    `Tenant: ${profileLabel}`,
-    `Command: tenantctl ${commandId}`,
   ];
+  const options: string[] = [];
+  renderFields(
+    Object.fromEntries(Object.entries(shared).filter(([, value]) => value !== undefined && value !== false)),
+    1,
+    options,
+  );
+  if (options.length) lines.push('', 'For every target:', ...options);
+  lines.push('', `Tenant: ${profileLabel}`, `Command: tenantctl ${commandId}`);
   const warnings = [
     ...new Set(
       approved.flatMap(({ preview }) =>
