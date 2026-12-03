@@ -249,11 +249,19 @@ access, `tenantctl sharepoint files unshare <url> <permissionId>` or `--all-link
 `tenantctl teams calls list --user <x> --days 1`, then `tenantctl teams calls get <id>`. Per-participant `poor` flags give
 the reason (packet loss, jitter, Wi-Fi). Call records need an app-only profile.
 
+**Narrower troubleshooting reports** (same `verdict` / `findings` / `unavailable` shape as `troubleshoot user`):
+- "Teams doesn't work / calls are bad for X": `troubleshoot teams <x>`.
+- "Nobody can sign in to <app>" / "integration stopped": `troubleshoot app <app name or appId>`.
+- "New laptop didn't get our setup" / stuck on ESP / can't enroll: `troubleshoot enrollment <serial or user>`.
+- "App X never installed on Y's laptop": `troubleshoot app-install <device> <app>`.
+- "X has no mailbox/Teams/Office" or a licence in error: `troubleshoot license <x>`.
+- "Users in group G don't get Y" or before changing a group: `troubleshoot group <g>`.
+
 ## Areas
 
 | Area           | For                                                                                                                                                                                                                                                                                                                                                                      |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `troubleshoot` | user, signin, device, mail, tenant                                                                                                                                                                                                                                                                                                                                       |
+| `troubleshoot` | user, signin, device, mail, tenant, teams, app, enrollment, app-install, license, group                                                                                                                                                                                                                                                                                  |
 | `investigate`  | user: is this account compromised? (risk, sign-in anomalies, mailbox rules and forwarding, MFA and role changes, consents, alerts)                                                                                                                                                                                                                                       |
 | `contain`      | user: lock out a compromised account in one approved plan                                                                                                                                                                                                                                                                                                                |
 | `offboard`     | user: leaver checklist in one approved plan                                                                                                                                                                                                                                                                                                                              |

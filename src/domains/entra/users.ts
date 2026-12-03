@@ -424,7 +424,7 @@ async function findAuthMethod(ctx: Context, userRef: string, methodId: string) {
   return { user, methods, method, segment };
 }
 
-const LICENSE_ERRORS: Record<string, string> = {
+export const LICENSE_ERRORS: Record<string, string> = {
   CountViolation: 'No licenses left for this SKU: buy more or free one up.',
   MutuallyExclusiveViolation: 'A service plan conflicts with another license the user has; disable one of them.',
   DependencyViolation: 'A plan depends on another plan that is not assigned or is disabled.',

@@ -79,7 +79,7 @@ export function summarizeHealth(services: ServiceHealth[]): HealthSummary {
   return { summary, degraded, recentlyRestored };
 }
 
-interface HealthIssue {
+export interface HealthIssue {
   id: string;
   title: string;
   service: string;
@@ -141,7 +141,7 @@ export function shapeMessage(message: ServiceMessage) {
   };
 }
 
-const ISSUE_SELECT =
+export const ISSUE_SELECT =
   'id,title,service,status,classification,featureGroup,startDateTime,lastModifiedDateTime,isResolved,impactDescription';
 const MESSAGE_SELECT =
   'id,title,services,category,severity,isMajorChange,actionRequiredByDateTime,lastModifiedDateTime,tags';

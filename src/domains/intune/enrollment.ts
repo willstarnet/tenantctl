@@ -6,7 +6,7 @@ import { type Assignment, assignmentGroupNames, shapeAssignment } from './assign
 import { READ_SERVICE_CONFIG } from './autopilot.ts';
 import { APPS_PATH, INTUNE_READ_ROLES, odataType, pickByName, READ_APPS, READ_GROUPS } from './common.ts';
 
-const CONFIGS_PATH = '/deviceManagement/deviceEnrollmentConfigurations';
+export const CONFIGS_PATH = '/deviceManagement/deviceEnrollmentConfigurations';
 const ALL = Number.POSITIVE_INFINITY;
 
 /** `@odata.type` (without `#microsoft.graph.`) -> the name the admin center uses. */
@@ -48,7 +48,7 @@ const BASE_KEYS: Record<string, true> = {
   'assignments@odata.context': true,
 };
 
-interface EnrollmentConfig {
+export interface EnrollmentConfig {
   id: string;
   displayName?: string | null;
   description?: string | null;
@@ -67,7 +67,7 @@ interface PlatformRestriction {
   blockedManufacturers?: string[] | null;
 }
 
-function typeOf(config: EnrollmentConfig): string {
+export function typeOf(config: EnrollmentConfig): string {
   const type = odataType(config) ?? 'unknown';
   return FRIENDLY_TYPES[type] ?? type;
 }
@@ -84,7 +84,7 @@ function shapeRestriction(platform: string, r: PlatformRestriction) {
 }
 
 /** The settings an admin checks first, per configuration type; unknown types return undefined. */
-function keySettings(config: EnrollmentConfig, apps: Record<string, string | null>) {
+export function keySettings(config: EnrollmentConfig, apps: Record<string, string | null>) {
   const c = config as Record<string, unknown>;
   switch (typeOf(config)) {
     case 'enrollmentStatusPage': {

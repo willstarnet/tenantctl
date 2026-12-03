@@ -42,6 +42,24 @@ All notable changes are listed here. The format follows
   disable, revoke sessions, convert the mailbox to shared, give the manager the mailbox and OneDrive, optional mail
   forwarding, hide from the address list, remove groups and distribution lists, remove licenses (only once the
   mailbox is shared) and retire Intune devices. `--dry-run` shows the full plan.
+- More troubleshooting reports, each with a verdict and ranked findings that name the command to run next:
+  - `troubleshoot teams <user>`: Teams licence and service plan, usage location, account, Teams sign-in failures,
+    active Microsoft Teams incidents, presence, team count and the user's audio/video quality in recent calls.
+  - `troubleshoot app <app>`: enterprise app disabled, assignment required with nobody assigned, expired or expiring
+    secrets, certificates and SAML signing certificate, granted permissions, failed sign-ins across all users by
+    error code, and the Conditional Access policies that name the app.
+  - `troubleshoot enrollment <serial|user>`: Autopilot profile assignment, failed or stuck deployments (Enrollment
+    Status Page phase and error), devices that enrolled but never checked in, the restrictions, device limit and
+    ESP that apply to the user, and cleanup rules.
+  - `troubleshoot app-install <device> <app>`: why an Intune app did not install on one device: install state with
+    the error code explained, which assignments reach the device, exclusions, assignment filters evaluated against
+    it, platform mismatch and last check-in.
+  - `troubleshoot license <user>`: licence errors (no seats left, conflicting or missing plans, not sold in the
+    usage location, duplicate attributes) in plain words, missing usage location, suspended subscriptions, plans
+    still provisioning and plans switched off.
+  - `troubleshoot group <group>`: type, dynamic rule and its processing errors, members and owners, parent groups,
+    and everything that targets it (Conditional Access, Intune apps and policies, licences with failing members,
+    app assignments, its team), flagging empty groups that policies target.
 
 ### Changed
 

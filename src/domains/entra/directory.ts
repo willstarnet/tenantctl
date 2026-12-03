@@ -937,7 +937,7 @@ export interface ServicePrincipal {
   appRoles?: { id: string; value?: string | null; displayName?: string | null }[];
 }
 
-const SP_SELECT =
+export const SP_SELECT =
   'id,appId,displayName,publisherName,verifiedPublisher,servicePrincipalType,accountEnabled,' +
   'appOwnerOrganizationId,signInAudience,appRoleAssignmentRequired,tags,homepage';
 
@@ -1010,7 +1010,7 @@ interface PermissionGrant {
   principalId?: string | null;
 }
 
-interface GraphApplication {
+export interface GraphApplication {
   id: string;
   appId: string;
   displayName: string;

@@ -30,7 +30,7 @@ export const AUTOPILOT_DEVICES_PATH = '/deviceManagement/windowsAutopilotDeviceI
 const IMPORTS_PATH = '/deviceManagement/importedWindowsAutopilotDeviceIdentities';
 const SETTINGS_PATH = '/deviceManagement/windowsAutopilotSettings';
 const PROFILES_PATH = '/deviceManagement/windowsAutopilotDeploymentProfiles';
-const EVENTS_PATH = '/deviceManagement/autopilotEvents';
+export const EVENTS_PATH = '/deviceManagement/autopilotEvents';
 const ALL = Number.POSITIVE_INFINITY;
 
 const ENROLLMENT_STATES = ['unknown', 'enrolled', 'pendingReset', 'failed', 'notContacted', 'blocked'] as const;
@@ -196,7 +196,7 @@ export async function resolveAutopilotDevice(
 }
 
 /** Intune managed device records for an Autopilot device: its linked id, else any record with the same serial. */
-async function intuneRecords(ctx: Context, device: AutopilotDevice): Promise<ManagedDevice[]> {
+export async function intuneRecords(ctx: Context, device: AutopilotDevice): Promise<ManagedDevice[]> {
   const linked = realId(device.managedDeviceId);
   if (linked) {
     const direct = await ctx.graph.tryGet<ManagedDevice>(`${DEVICES_PATH}/${seg(linked)}`, {
@@ -742,7 +742,7 @@ const PROFILE_PERMISSIONS = {
 // ---------------------------------------------------------------------------------------------------------------
 // Deployment events
 
-interface AutopilotEvent {
+export interface AutopilotEvent {
   id: string;
   deviceId?: string | null;
   eventDateTime?: string | null;
@@ -774,7 +774,7 @@ export function durationMinutes(value: string | null | undefined): number | null
   return Math.round((seconds / 60) * 10) / 10;
 }
 
-function eventFailed(e: AutopilotEvent): boolean {
+export function eventFailed(e: AutopilotEvent): boolean {
   return (
     e.deploymentState === 'failure' ||
     e.deviceSetupStatus === 'failure' ||
@@ -783,7 +783,7 @@ function eventFailed(e: AutopilotEvent): boolean {
   );
 }
 
-function shapeEvent(e: AutopilotEvent) {
+export function shapeEvent(e: AutopilotEvent) {
   const failedPhase =
     e.deviceSetupStatus === 'failure' ? 'deviceSetup' : e.accountSetupStatus === 'failure' ? 'accountSetup' : undefined;
   return compact({

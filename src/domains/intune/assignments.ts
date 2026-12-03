@@ -1012,7 +1012,7 @@ interface GroupHit {
   filterId?: string;
 }
 
-async function parentGroups(ctx: Context, groupId: string): Promise<Record<string, string>> {
+export async function parentGroups(ctx: Context, groupId: string): Promise<Record<string, string>> {
   const { items } = await ctx.graph.list<{ id: string; displayName?: string | null; '@odata.type'?: string }>(
     `/groups/${seg(groupId)}/transitiveMemberOf/microsoft.graph.group`,
     { query: { $select: 'id,displayName' }, limit: ALL },
