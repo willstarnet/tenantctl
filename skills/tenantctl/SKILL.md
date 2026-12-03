@@ -250,6 +250,7 @@ access, `tenantctl sharepoint files unshare <url> <permissionId>` or `--all-link
 the reason (packet loss, jitter, Wi-Fi). Call records need an app-only profile.
 
 **Narrower troubleshooting reports** (same `verdict` / `findings` / `unavailable` shape as `troubleshoot user`):
+
 - "Teams doesn't work / calls are bad for X": `troubleshoot teams <x>`.
 - "Nobody can sign in to <app>" / "integration stopped": `troubleshoot app <app name or appId>`.
 - "New laptop didn't get our setup" / stuck on ESP / can't enroll: `troubleshoot enrollment <serial or user>`.
@@ -260,6 +261,7 @@ the reason (packet loss, jitter, Wi-Fi). Call records need an app-only profile.
 **Hygiene reviews** ("clean up the tenant", "who still has access", "where do we waste licences", audit prep): the
 `report` lists. Each row has `severity`, `issue` and a runnable `next`; `meta.summary` holds the counts to quote.
 Read-only; propose the `next` commands, never run them in bulk without the user's go-ahead.
+
 - Leavers never offboarded, dead devices: `report stale --days 90` (licensed users first).
 - Licence savings: `report license-waste` (`summary.perSku[].wasted` × the user's unit price; Graph has no prices).
 - "Who can sign in with just a password?": `report mfa-gaps` (`summary.enforcement.requiredBy: none` is the worst
