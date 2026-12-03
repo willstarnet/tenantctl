@@ -139,12 +139,16 @@ export function createExoRunner(connect: () => Promise<ExoConnection>, debug?: (
         },
       });
       const timer = setTimeout(() => child.kill(), TIMEOUT_MS);
+      // A report that stops waiting (--budget) exits early; take the PowerShell session down with it.
+      const kill = () => child.kill();
+      process.once('exit', kill);
       const [stdout, stderr] = await Promise.all([
         new Response(child.stdout).text(),
         new Response(child.stderr).text(),
       ]);
       await child.exited;
       clearTimeout(timer);
+      process.off('exit', kill);
       debug?.(`pwsh ${steps.map((s) => s.cmdlet).join(', ')} -> exit ${child.exitCode} (${Date.now() - started} ms)`);
       const begin = stdout.lastIndexOf(BEGIN);
       const end = stdout.lastIndexOf(END);

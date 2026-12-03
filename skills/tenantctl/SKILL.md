@@ -18,7 +18,9 @@ description: Administer and troubleshoot a Microsoft 365 tenant (Entra ID users/
    pass its `id`. Never pick one yourself.
 4. **Start with `troubleshoot` for any problem report.** It checks every relevant area at once and returns a
    `verdict`, ranked `findings` (each with a `next` command), and `unavailable` sections. Tell the user the
-   verdict and the high and medium findings in plain language, then offer the `next` steps.
+   verdict and the high and medium findings in plain language, then offer the `next` steps. A report waits 10 s
+   (`--budget`) for its sections: one still running then is listed in `unavailable` with code `TIMEOUT` (sign-in
+   logs often take 15-60 s). Say it was still loading; re-run with `--budget 0` when the user needs that part.
 5. **Don't guess commands.** Use `tenantctl <area> --help`, `tenantctl <area> <command> --help`, or `tenantctl tools --json`
    (every command with a JSON Schema for its arguments).
 6. **Lists stop at `--top` (default 50).** When `meta.truncated` is true, say so, and use `--all` or narrower

@@ -469,4 +469,26 @@ describe('troubleshoot tenant', () => {
     expect(issues).toContain('Secure Score is 40%');
     expect(result.unavailable).toEqual([{ section: 'riskyUsers', code: 'FORBIDDEN', message: expect.any(String) }]);
   });
+
+  test('a section slower than --budget is reported as still loading instead of holding up the report', async () => {
+    const { outcome } = await runCommand(
+      commandById(commands, 'troubleshoot tenant'),
+      [],
+      [
+        { path: '/admin/serviceAnnouncement/healthOverviews', reply: page([]) },
+        { path: '/organization', reply: page([{ displayName: 'Contoso', onPremisesSyncEnabled: false }]) },
+        { path: '/subscribedSkus', reply: page([]) },
+        { path: '/applications', reply: page([]) },
+        { path: '/deviceManagement/deviceCompliancePolicyDeviceStateSummary', reply: { body: {} } },
+        { path: '/identityProtection/riskyUsers', reply: page([]) },
+        { path: '/security/incidents', reply: { ...page([]), delayMs: 500 } },
+        { path: '/security/secureScores', reply: page([]) },
+      ],
+      { budgetSeconds: 0.05 },
+    );
+    if (outcome.kind !== 'result') throw new Error('expected a result');
+    const result = outcome.result as Report;
+    expect(result.unavailable).toEqual([{ section: 'incidents', code: 'TIMEOUT', message: expect.any(String) }]);
+    expect(result.verdict).toBe('No problems found for the tenant (still loading: incidents).');
+  });
 });

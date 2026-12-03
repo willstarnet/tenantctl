@@ -1,6 +1,6 @@
 import { odata, seg } from '../../core/graph.ts';
 import { type AnyCommand, type Context, defineCommand } from '../../core/types.ts';
-import { bytesToGb, isSettledError, settle, shellQuote } from '../../core/util.ts';
+import { bytesToGb, isSettledError, shellQuote } from '../../core/util.ts';
 import { commands as entraCommands } from '../entra/index.ts';
 import { type EntraDevice, shapeEntraDevice } from '../entra/directory.ts';
 import { DEVICES_PATH, deviceSummary } from '../intune/common.ts';
@@ -234,7 +234,7 @@ export const commands: AnyCommand[] = [
       const device = await resolveManagedDevice(ctx, args.device);
       const name = device.deviceName ?? device.id;
       const hasEntraId = Boolean(device.azureADDeviceId) && !NO_ENTRA_ID.test(device.azureADDeviceId ?? '');
-      const sections = await settle({
+      const sections = await ctx.sections({
         compliance: complianceStates(ctx, device.id),
         // The portal's per-device report covers classic, settings catalog, ADMX and endpoint security policies.
         configuration: deviceConfigurationReport(ctx, device.id).then<ConfigProfileView[]>(groupReportRows),
@@ -268,11 +268,7 @@ export const commands: AnyCommand[] = [
       const missing = unavailable(sections);
       return {
         device: deviceSummary(device),
-        verdict: verdict(
-          name,
-          findings,
-          missing.map((m) => m.section),
-        ),
+        verdict: verdict(name, findings, missing),
         findings,
         unavailable: missing,
         compliance: sections.compliance,

@@ -163,7 +163,8 @@ export function generatePassword(length = 16): string {
   return chars.join('');
 }
 
-async function loadSkus(ctx: Context): Promise<SubscribedSku[]> {
+/** The tenant's SKUs. One query shape for every caller, so concurrent lookups in one report share one request. */
+export async function loadSkus(ctx: Context): Promise<SubscribedSku[]> {
   const { items } = await ctx.graph.list<SubscribedSku>('/subscribedSkus', {
     query: { $select: 'skuId,skuPartNumber,appliesTo,capabilityStatus,consumedUnits,prepaidUnits,servicePlans' },
     limit: Number.POSITIVE_INFINITY,

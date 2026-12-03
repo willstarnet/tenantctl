@@ -101,6 +101,16 @@ describe('GraphClient', () => {
     });
   });
 
+  test('concurrent identical GETs share one request, each caller gets its own copy; later GETs go out again', async () => {
+    const { ctx, calls } = mockContext([{ path: '/domains', reply: { ...page([{ id: 'contoso.com' }]), delayMs: 5 } }]);
+    const [a, b] = await Promise.all([ctx.graph.get<{ value: unknown[] }>('/domains'), ctx.graph.get('/domains')]);
+    expect(calls).toHaveLength(1);
+    a.value.push('mutated');
+    expect(b).toEqual({ value: [{ id: 'contoso.com' }] });
+    await ctx.graph.get('/domains');
+    expect(calls).toHaveLength(2);
+  });
+
   test('parseCsv handles BOM, quotes, embedded commas and CRLF', () => {
     expect(parseCsv('\uFEFFName,Note\r\n"Doe, Jane","said ""hi"""\r\nBob,\r\n')).toEqual([
       { Name: 'Doe, Jane', Note: 'said "hi"' },

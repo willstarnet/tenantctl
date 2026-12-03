@@ -1,6 +1,6 @@
 import { odata } from '../../core/graph.ts';
 import { type AnyCommand, type Context, defineCommand, type ListResult } from '../../core/types.ts';
-import { daysSince, isSettledError, type Settled, settle, shellQuote } from '../../core/util.ts';
+import { daysSince, isSettledError, type Settled, shellQuote } from '../../core/util.ts';
 import { commands as defenderCommands } from '../defender/index.ts';
 import { commands as entraCommands } from '../entra/index.ts';
 import { commands as healthCommands, type HealthSummary, summarizeHealth } from '../health/index.ts';
@@ -167,7 +167,7 @@ type Sections = Settled<{
 }>;
 
 function loadSections(ctx: Context): Promise<Sections> {
-  return settle({
+  return ctx.sections({
     serviceHealth: serviceHealth(ctx),
     directorySync: directorySync(ctx),
     licenses: skuRows(ctx),
@@ -328,11 +328,7 @@ export const commands: AnyCommand[] = [
       const findings = sortFindings(tenantFindings(sections));
       const missing = unavailable(sections);
       return {
-        verdict: verdict(
-          'the tenant',
-          findings,
-          missing.map((m) => m.section),
-        ),
+        verdict: verdict('the tenant', findings, missing),
         findings,
         unavailable: missing,
         ...sections,

@@ -202,11 +202,7 @@ export const commands: AnyCommand[] = [
       const missing = unavailable(sections);
       return {
         recipient: args.recipient,
-        verdict: verdict(
-          args.recipient,
-          findings,
-          missing.map((m) => m.section),
-        ),
+        verdict: verdict(args.recipient, findings, missing),
         findings,
         unavailable: missing,
         statusCounts: traces.reduce<Record<string, number>>((counts, t) => {

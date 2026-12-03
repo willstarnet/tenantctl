@@ -15,6 +15,7 @@ import {
   verifyConfirmToken,
 } from './safety.ts';
 import type { AnyCommand, Context } from './types.ts';
+import { settle } from './util.ts';
 
 const DEFENDER_API = 'https://api.security.microsoft.com/api';
 
@@ -24,6 +25,8 @@ export interface GlobalOptions {
   debug: boolean;
   dryRun: boolean;
   confirm?: string;
+  /** `--budget`: seconds a composite report waits for its sections; 0 waits for all. */
+  budgetSeconds?: number;
 }
 
 export interface RunEnvironment {
@@ -62,7 +65,10 @@ async function exoConnection(auth: Authenticator, graph: GraphClient, profile: P
   return { token, userPrincipalName: claims.upn ?? claims.preferred_username ?? profile.exchangeAccount?.username };
 }
 
-export function createContext(env: RunEnvironment, options: Pick<GlobalOptions, 'full' | 'debug'>): Context {
+export function createContext(
+  env: RunEnvironment,
+  options: Pick<GlobalOptions, 'full' | 'debug' | 'budgetSeconds'>,
+): Context {
   const log = env.log ?? ((message: string) => process.stderr.write(`${message}\n`));
   const auth = new Authenticator(env.profileName, env.profile, readSecrets());
   const debug = options.debug ? log : undefined;
@@ -101,6 +107,9 @@ export function createContext(env: RunEnvironment, options: Pick<GlobalOptions, 
           hint: 'Nothing was changed. Ask the user whether they still want it before trying again.',
         });
       }
+    },
+    sections(tasks) {
+      return settle(tasks, { budgetMs: (options.budgetSeconds ?? 0) * 1000 });
     },
   };
 }

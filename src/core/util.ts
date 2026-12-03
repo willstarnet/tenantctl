@@ -27,29 +27,69 @@ export function isSettledError(value: unknown): value is SettledError {
   return typeof value === 'object' && value !== null && 'error' in value && Object.keys(value).length === 1;
 }
 
+export interface SettleOptions {
+  /**
+   * Stop waiting after this many milliseconds: sections still running become `{ error: { code: 'TIMEOUT' } }`
+   * and the rest of the report goes out without them. Undefined or 0 waits for every section.
+   */
+  budgetMs?: number;
+  /** Called once per section as soon as it settles (or times out), in completion order. */
+  onSettled?: (key: string, value: unknown) => void;
+}
+
+export const TIMEOUT_CODE = 'TIMEOUT';
+
+function settledError(reason: unknown): SettledError {
+  return {
+    error: {
+      code: reason instanceof CliError ? reason.code : 'INTERNAL',
+      message: reason instanceof Error ? reason.message : String(reason),
+    },
+  };
+}
+
 /**
  * Run independent lookups concurrently; a failing section becomes `{ error }` instead of failing the whole
  * composite. Troubleshooting views stay useful when the caller lacks one permission.
  */
-export async function settle<T extends Record<string, Promise<unknown>>>(tasks: T): Promise<Settled<T>> {
-  const keys = Object.keys(tasks);
-  const results = await Promise.allSettled(Object.values(tasks));
+export async function settle<T extends Record<string, Promise<unknown>>>(
+  tasks: T,
+  options: SettleOptions = {},
+): Promise<Settled<T>> {
   const out: Record<string, unknown> = {};
-  results.forEach((result, index) => {
-    const key = keys[index] as string;
-    if (result.status === 'fulfilled') {
-      out[key] = result.value;
-    } else {
-      const reason = result.reason as unknown;
-      out[key] = {
+  const keys = Object.keys(tasks);
+  const finish = (key: string, value: unknown) => {
+    if (key in out) return;
+    out[key] = value;
+    options.onSettled?.(key, value);
+  };
+  const all = Promise.all(
+    keys.map((key) =>
+      (tasks[key] as Promise<unknown>).then(
+        (value) => finish(key, value),
+        (reason) => finish(key, settledError(reason)),
+      ),
+    ),
+  );
+  if (options.budgetMs) {
+    const seconds = Math.round(options.budgetMs / 100) / 10;
+    const cutoff = Promise.withResolvers<void>();
+    const timer = setTimeout(cutoff.resolve, options.budgetMs);
+    await Promise.race([all, cutoff.promise]);
+    clearTimeout(timer);
+    for (const key of keys) {
+      finish(key, {
         error: {
-          code: reason instanceof CliError ? reason.code : 'INTERNAL',
-          message: reason instanceof Error ? reason.message : String(reason),
+          code: TIMEOUT_CODE,
+          message: `Still loading after ${seconds} s; re-run with --budget 0 to wait for it`,
         },
-      };
+      });
     }
-  });
-  return out as Settled<T>;
+  } else {
+    await all;
+  }
+  // Keep the caller's key order, not completion order.
+  return Object.fromEntries(keys.map((key) => [key, out[key]])) as Settled<T>;
 }
 
 /** Turn a rejected promise into `{ error }` so one failing item does not sink a composite (one-promise `settle`). */
@@ -57,12 +97,7 @@ export async function attempt<T>(promise: Promise<T>): Promise<T | SettledError>
   try {
     return await promise;
   } catch (error) {
-    return {
-      error: {
-        code: error instanceof CliError ? error.code : 'INTERNAL',
-        message: error instanceof Error ? error.message : String(error),
-      },
-    };
+    return settledError(error);
   }
 }
 

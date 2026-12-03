@@ -3,7 +3,7 @@ import { resolveUser } from '../../core/resolve.ts';
 import { type AnyCommand, type Context, defineCommand } from '../../core/types.ts';
 import { isSettledError, settle, shellQuote } from '../../core/util.ts';
 import { commands as entraCommands } from '../entra/index.ts';
-import { type GraphUser, getAuthMethodsSummary, getUserOverview } from '../entra/users.ts';
+import { type GraphUser, getAuthMethodsSummary, getUserOverview, loadSkus } from '../entra/users.ts';
 import {
   getInboxRules,
   getMailboxForwarding,
@@ -222,12 +222,7 @@ function forwardingFindings(forwarding: ForwardingCheck | null, upn: string): Fi
 }
 
 async function loadSkuNames(ctx: Context): Promise<Record<string, string>> {
-  const { items } = await ctx.graph.list<{ skuId: string; skuPartNumber: string }>('/subscribedSkus', {
-    query: { $select: 'skuId,skuPartNumber' },
-    limit: Number.POSITIVE_INFINITY,
-    pageSize: false,
-  });
-  return Object.fromEntries(items.map((s) => [s.skuId, s.skuPartNumber]));
+  return Object.fromEntries((await loadSkus(ctx)).map((s) => [s.skuId, s.skuPartNumber]));
 }
 
 async function mailboxRules(ctx: Context, userId: string) {
@@ -278,7 +273,7 @@ export const commands: AnyCommand[] = [
     async run(ctx, args) {
       const user = (await resolveUser(ctx, args.user, USER_SELECT)) as GraphUser;
       const upn = user.userPrincipalName;
-      const sections = await settle({
+      const sections = await ctx.sections({
         overview: getUserOverview(ctx, user.id),
         mfa: getAuthMethodsSummary(ctx, user.id),
         signins: fetchSignins(ctx, user.id, args.days),
@@ -313,11 +308,7 @@ export const commands: AnyCommand[] = [
       const missing = unavailable(sections);
       return {
         user: { id: user.id, displayName: user.displayName, userPrincipalName: upn },
-        verdict: verdict(
-          upn,
-          findings,
-          missing.map((m) => m.section),
-        ),
+        verdict: verdict(upn, findings, missing),
         findings,
         unavailable: missing,
         account: sections.overview,
@@ -400,11 +391,7 @@ export const commands: AnyCommand[] = [
           userPrincipalName: upn,
           accountEnabled: user.accountEnabled,
         },
-        verdict: verdict(
-          upn,
-          findings,
-          missing.map((m) => m.section),
-        ),
+        verdict: verdict(upn, findings, missing),
         findings,
         unavailable: missing,
         ...analysis,

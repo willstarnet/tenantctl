@@ -7,6 +7,7 @@ import { execute, type Outcome } from '../../src/core/execute.ts';
 import type { ExoRunner, ExoStep, ExoStepResult } from '../../src/core/exo.ts';
 import { GraphClient } from '../../src/core/graph.ts';
 import type { AnyCommand, Context } from '../../src/core/types.ts';
+import { settle } from '../../src/core/util.ts';
 
 /**
  * A fake Microsoft Graph for tests. Routes match on method + path without the version prefix
@@ -28,6 +29,8 @@ export interface MockReply {
   status?: number;
   body?: unknown;
   headers?: Record<string, string>;
+  /** Answer only after this many milliseconds (slow Graph sources, e.g. sign-in logs). */
+  delayMs?: number;
 }
 
 export interface MockRoute {
@@ -71,6 +74,7 @@ export function createGraphMock(routes: MockRoute[]): GraphMock {
         ? route.reply(request)
         : (route.reply ?? {})
       : graphError(404, 'Request_ResourceNotFound', `No mock for ${method} ${request.path}`);
+    if (reply.delayMs) await Bun.sleep(reply.delayMs);
     const status = reply.status ?? 200;
     if (status === 204) return new Response(null, { status, headers: reply.headers });
     const isText = typeof reply.body === 'string';
@@ -143,6 +147,7 @@ export function mockContext(
     async requireApproval() {
       if (options.approve === false) throw new CliError('DENIED', 'The change was not approved');
     },
+    sections: (tasks) => settle(tasks),
   };
   return { ctx, calls: mock.calls, logs };
 }
@@ -175,6 +180,8 @@ export async function runCommand(
     approve?: boolean;
     /** Defaults to confirmMode `token` (two-step) so results don't depend on the machine having a desktop. */
     profile?: Partial<Profile>;
+    /** `--budget` in seconds (default: none, every section is awaited). */
+    budgetSeconds?: number;
   } = {},
 ): Promise<{ outcome: Outcome; calls: MockRequest[] }> {
   const mock = createGraphMock(routes);
@@ -182,7 +189,13 @@ export async function runCommand(
     command,
     command.name ? `${command.domain} ${command.name}` : command.domain,
     argv,
-    { full: options.full ?? false, debug: false, dryRun: options.dryRun ?? false, confirm: options.confirm },
+    {
+      full: options.full ?? false,
+      debug: false,
+      dryRun: options.dryRun ?? false,
+      confirm: options.confirm,
+      budgetSeconds: options.budgetSeconds,
+    },
     {
       profileName: 'test',
       profile: {

@@ -23,6 +23,12 @@ function defaultFormat(): OutputFormat {
   return process.stdout.isTTY ? 'table' : 'json';
 }
 
+/** Seconds a composite report waits for slow sections: `TENANTCTL_BUDGET`, else 10. */
+function defaultBudget(): number {
+  const env = Number(process.env.TENANTCTL_BUDGET);
+  return process.env.TENANTCTL_BUDGET && Number.isFinite(env) && env >= 0 ? env : 10;
+}
+
 /** Pull CLI-owned flags out of argv wherever they appear; everything else belongs to the command. */
 function parseGlobals(argv: string[]): ParsedGlobals {
   const out: ParsedGlobals = {
@@ -30,6 +36,7 @@ function parseGlobals(argv: string[]): ParsedGlobals {
     full: false,
     debug: false,
     dryRun: false,
+    budgetSeconds: defaultBudget(),
     help: false,
     version: false,
     rest: [],
@@ -80,6 +87,13 @@ function parseGlobals(argv: string[]): ParsedGlobals {
       case '--profile':
         out.profile = value();
         break;
+      case '--budget': {
+        const seconds = Number(value());
+        if (!Number.isFinite(seconds) || seconds < 0)
+          throw new CliError('USAGE', '--budget must be seconds, 0 or more');
+        out.budgetSeconds = seconds;
+        break;
+      }
       case '--confirm':
         out.confirm = value();
         break;
@@ -127,6 +141,7 @@ function rootHelp(): string {
     '  --full                   Return raw Graph objects instead of compact summaries',
     '  --profile <name>         Use a configured profile (tenant/credentials)',
     '  --dry-run                Preview a change without making it',
+    '  --budget <seconds>       How long a report (troubleshoot, ...) waits for slow sections (default 10; 0: no limit)',
     '  --confirm <token>        confirmMode token only: execute a destructive change previewed earlier',
     '  --debug                  Log every Graph request to stderr',
     '  -h, --help               Help for any area or command',
@@ -290,4 +305,10 @@ async function main(argv: string[]): Promise<number> {
   }
 }
 
-process.exitCode = await main(process.argv.slice(2));
+const code = await main(process.argv.slice(2));
+// Sections a report stopped waiting for (--budget) may still hold sockets or a pwsh child open; once the output is
+// flushed nothing else is wanted from them.
+const flushed = Promise.withResolvers<void>();
+process.stdout.write('', () => flushed.resolve());
+await flushed.promise;
+process.exit(code);

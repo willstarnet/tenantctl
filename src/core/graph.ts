@@ -124,6 +124,8 @@ export class GraphClient {
   private readonly maxRetries: number;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly versioned: boolean;
+  /** GETs in flight by URL and headers: concurrent sections of a report asking for the same thing share one request. */
+  private readonly inflight = new Map<string, { promise: Promise<unknown>; joined: boolean }>();
 
   constructor(options: GraphClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
@@ -194,7 +196,23 @@ export class GraphClient {
   }
 
   async request<T = unknown>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
-    return (await this.requestWithHeaders<T>(method, path, options)).body;
+    if (method !== 'GET') return (await this.requestWithHeaders<T>(method, path, options)).body;
+    // Only requests still in flight are shared, never finished ones: polls (sync status, async operations) must
+    // see fresh answers. Each sharer gets its own copy, since callers shape (and may mutate) what they receive.
+    const key = `${this.url(path, options)}\n${options.advanced ? 'eventual' : ''}\n${JSON.stringify(options.headers ?? {})}`;
+    const shared = this.inflight.get(key);
+    if (shared) {
+      shared.joined = true;
+      return structuredClone(await shared.promise) as T;
+    }
+    const entry = { promise: this.requestWithHeaders<T>(method, path, options).then((r) => r.body), joined: false };
+    this.inflight.set(key, entry);
+    try {
+      const body = await entry.promise;
+      return entry.joined ? structuredClone(body) : body;
+    } finally {
+      this.inflight.delete(key);
+    }
   }
 
   /**

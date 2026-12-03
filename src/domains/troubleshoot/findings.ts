@@ -1,5 +1,5 @@
 import type { AnyCommand, Permissions } from '../../core/types.ts';
-import { isSettledError } from '../../core/util.ts';
+import { isSettledError, TIMEOUT_CODE } from '../../core/util.ts';
 
 export type Severity = 'high' | 'medium' | 'low' | 'info';
 
@@ -19,19 +19,35 @@ export function sortFindings(findings: Finding[]): Finding[] {
   return [...findings].sort((a, b) => RANK[a.severity] - RANK[b.severity]);
 }
 
-/** One sentence for the top of a report: what is wrong, or that nothing is. */
-export function verdict(subject: string, findings: Finding[], unchecked: string[]): string {
+export interface Unavailable {
+  section: string;
+  /** `TIMEOUT` when `--budget` ran out before the section answered; otherwise the error code. */
+  code: string;
+  message: string;
+}
+
+/** One sentence for the top of a report: what is wrong, or that nothing is, and which sections it lacks. */
+export function verdict(subject: string, findings: Finding[], missing: readonly Unavailable[]): string {
   const problems = findings.filter((f) => f.severity === 'high' || f.severity === 'medium');
-  const gap = unchecked.length ? ` (could not check: ${unchecked.join(', ')})` : '';
+  const loading = missing.filter((m) => m.code === TIMEOUT_CODE).map((m) => m.section);
+  const failed = missing.filter((m) => m.code !== TIMEOUT_CODE).map((m) => m.section);
+  const gaps = [
+    loading.length ? `still loading: ${loading.join(', ')}` : '',
+    failed.length ? `could not check: ${failed.join(', ')}` : '',
+  ].filter(Boolean);
+  const gap = gaps.length ? ` (${gaps.join('; ')})` : '';
   if (!problems.length) return `No problems found for ${subject}${gap}.`;
   const first = problems[0] as Finding;
   const more = problems.length > 1 ? ` and ${problems.length - 1} more` : '';
   return `${problems.length} problem${problems.length === 1 ? '' : 's'} for ${subject}: ${first.issue}${more}${gap}.`;
 }
 
-/** Sections that failed (usually a missing permission or licence), so the agent knows what was not checked. */
-export function unavailable(sections: Record<string, unknown>): { section: string; code: string; message: string }[] {
-  const out: { section: string; code: string; message: string }[] = [];
+/**
+ * Sections that failed (usually a missing permission or licence) or ran past `--budget`, so the agent knows what
+ * was not checked.
+ */
+export function unavailable(sections: Record<string, unknown>): Unavailable[] {
+  const out: Unavailable[] = [];
   for (const [section, value] of Object.entries(sections)) {
     if (isSettledError(value)) out.push({ section, ...value.error });
   }

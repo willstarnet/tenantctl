@@ -118,6 +118,8 @@ The full list of every command, with arguments, examples and permissions, is in
 ## Output and exit codes
 
 `--output json|table|csv` (JSON when not on a terminal), `--fields a,b.c` to trim, `--full` for raw Graph objects.
+Reports (`troubleshoot ...`) wait up to `--budget` seconds (default 10, `0` for no limit) for each section; one still
+loading then is listed under `unavailable` with code `TIMEOUT` instead of holding up the answer.
 
 ```json
 { "ok": true, "command": "intune devices list", "data": [ ... ], "meta": { "count": 50, "truncated": true } }

@@ -6,6 +6,13 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `troubleshoot user`, `troubleshoot device` and `troubleshoot tenant` answer within 10 s: a section still loading
+  then (sign-in logs often take 15-60 s) is listed under `unavailable` with code `TIMEOUT` and the verdict says it
+  is still loading. `--budget <seconds>` (or `TENANTCTL_BUDGET`) changes the wait; `--budget 0` waits for everything.
+- Sections of one report asking Graph the same thing at the same time share one request.
+
 ## [0.2.4] - 2026-11-20
 
 ### Added

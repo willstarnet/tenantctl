@@ -84,7 +84,18 @@ export function domainCommands(domain: string): AnyCommand[] {
 }
 
 /** Flag names the CLI owns; commands must not declare args with these names. */
-export const GLOBAL_FLAGS = ['output', 'fields', 'full', 'profile', 'confirm', 'dryRun', 'debug', 'help', 'version'];
+export const GLOBAL_FLAGS = [
+  'output',
+  'fields',
+  'full',
+  'profile',
+  'confirm',
+  'dryRun',
+  'debug',
+  'budget',
+  'help',
+  'version',
+];
 
 export function usage(command: AnyCommand): string {
   const parts = [`tenantctl ${commandId(command)}`];

@@ -2,6 +2,7 @@ import type { Profile } from './config.ts';
 import type { ExoRunner } from './exo.ts';
 import type { GraphClient } from './graph.ts';
 import type { LiveRegion } from './live.ts';
+import type { Settled } from './util.ts';
 
 export type ArgType = 'string' | 'number' | 'boolean' | 'string[]';
 
@@ -94,6 +95,12 @@ export interface Context {
    * The executor calls this for destructive commands; commands call it only for local security settings.
    */
   requireApproval(summary: string): Promise<void>;
+  /**
+   * Run a composite report's independent sections (`troubleshoot`, `investigate`, ...): concurrently, each
+   * degrading to `{ error }`, and cut off at the run's `--budget`: sections still running then become
+   * `{ error: { code: 'TIMEOUT' } }` so a slow source (sign-in logs) cannot hold up the whole report.
+   */
+  sections<T extends Record<string, Promise<unknown>>>(tasks: T): Promise<Settled<T>>;
 }
 
 export interface CommandSpec<T extends readonly ArgSpec[] = readonly ArgSpec[]> {
