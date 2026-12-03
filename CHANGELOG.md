@@ -60,6 +60,21 @@ All notable changes are listed here. The format follows
   - `troubleshoot group <group>`: type, dynamic rule and its processing errors, members and owners, parent groups,
     and everything that targets it (Conditional Access, Intune apps and policies, licences with failing members,
     app assignments, its team), flagging empty groups that policies target.
+- Tenant hygiene reports under `report`, each a list (`--top`, `--all`, `--csv`) with counts in `summary` and the
+  command that fixes each row:
+  - `report stale [--days 90]`: enabled users with no sign-in for N days (licensed ones first, with their
+    licences), guests who never signed in or went quiet, Intune devices not checked in and Entra devices not
+    signed in.
+  - `report license-waste`: licences on disabled or inactive accounts, SKUs already included in another SKU the
+    same user has (E3 next to E5), SKUs with many unassigned units, and units, assigned and wasted per SKU.
+  - `report mfa-gaps`: users without an MFA method (admins first), users on SMS/voice only, and whether security
+    defaults or Conditional Access require MFA at all.
+  - `report admins`: every privileged role holder, active or PIM-eligible, permanent or time-bound, with roles held
+    through groups expanded; flags admins without MFA, guests and disabled accounts with roles, apps with
+    privileged roles, partner (GDAP) access and a Global Administrator count under 2 or over 5.
+  - `report external-sharing`: the tenant SharePoint/OneDrive sharing level, Microsoft 365 group and team sites
+    that guests belong to, every guest with their last sign-in, and with `--link-days N` the Anyone links created
+    in that window.
 
 ### Changed
 

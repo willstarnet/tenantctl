@@ -110,6 +110,7 @@ its arguments) and `tenantctl <area> --help`.
 | `investigate`  | is this account compromised? risk, sign-in anomalies, mailbox rules and forwarding, MFA and role changes, consents, alerts                   |
 | `contain`      | lock out a compromised account in one approved plan                                                                                          |
 | `offboard`     | leaver checklist in one approved plan: access, mailbox and OneDrive handover, groups, licenses, devices                                      |
+| `report`       | tenant hygiene lists: stale accounts and devices, licence waste, MFA gaps, privileged admins, external sharing                               |
 | `entra`        | users, guests, groups, licenses, sign-ins, MFA, roles, apps and consent, Conditional Access, tenant policies, risk                           |
 | `intune`       | devices and remote actions, compliance, configuration, apps, assignments and filters, Autopilot, enrollment, updates, scripts, tenant health |
 | `defender`     | incidents, alerts, advanced hunting, Secure Score, device response                                                                           |

@@ -8,6 +8,7 @@ import { commands as health } from './domains/health/index.ts';
 import { commands as purview } from './domains/purview/index.ts';
 import { commands as intune } from './domains/intune/index.ts';
 import { commands as sharepoint } from './domains/sharepoint/index.ts';
+import { commands as report } from './domains/report/index.ts';
 import { commands as system } from './domains/system.ts';
 import { commands as teams } from './domains/teams/index.ts';
 import { commands as troubleshoot } from './domains/troubleshoot/index.ts';
@@ -32,6 +33,10 @@ export const DOMAINS: DomainInfo[] = [
   {
     name: 'offboard',
     summary: 'Leaver checklist in one approved plan: access, mailbox, OneDrive, groups, licences, devices',
+  },
+  {
+    name: 'report',
+    summary: 'Tenant hygiene: stale accounts and devices, licence waste, MFA gaps, admins, external sharing',
   },
   {
     name: 'entra',
@@ -66,6 +71,7 @@ export const DOMAINS: DomainInfo[] = [
 export const COMMANDS: AnyCommand[] = [
   ...troubleshoot,
   ...workflows,
+  ...report,
   ...entra,
   ...intune,
   ...defender,

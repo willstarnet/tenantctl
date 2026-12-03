@@ -34,6 +34,7 @@ export interface Envelope {
     truncated: boolean;
     hint?: string;
     unavailable?: readonly { section: string; error: { code: string; message: string } }[];
+    summary?: Readonly<Record<string, unknown>>;
   };
 }
 
@@ -53,6 +54,7 @@ export function envelope(command: string, result: unknown, fields?: string[]): E
             }
           : {}),
         ...(result.unavailable?.length ? { unavailable: result.unavailable } : {}),
+        ...(result.summary ? { summary: result.summary } : {}),
       },
     };
   }
@@ -133,11 +135,16 @@ export function renderSuccess(command: string, result: unknown, options: OutputO
   const env = envelope(command, result, options.fields);
   if (options.format === 'json') return JSON.stringify(env, null, 2);
   if (options.format === 'csv') return csv(env.data, options.fields);
-  const text = describe(env.data, options.fields);
-  if (env.meta?.truncated) {
-    return `${text}\n\n${env.meta.total === undefined ? `${env.meta.count} shown; ` : ''}${env.meta.hint}`;
+  const meta = env.meta;
+  const head = meta?.summary ? `${describe(meta.summary)}\n\n` : '';
+  const text = head + describe(env.data, options.fields);
+  const gaps = meta?.unavailable?.length
+    ? `\n${meta.unavailable.map((u) => `Not checked: ${u.section} (${u.error.message})`).join('\n')}`
+    : '';
+  if (meta?.truncated) {
+    return `${text}\n\n${meta.total === undefined ? `${meta.count} shown; ` : ''}${meta.hint}${gaps}`;
   }
-  return env.meta ? `${text}\n\n${env.meta.count} result${env.meta.count === 1 ? '' : 's'}` : text;
+  return meta ? `${text}\n\n${meta.count} result${meta.count === 1 ? '' : 's'}${gaps}` : text;
 }
 
 export function renderError(error: CliError, format: OutputFormat): string {

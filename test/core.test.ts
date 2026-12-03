@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { parseArgs } from '../src/core/args.ts';
 import { CliError } from '../src/core/errors.ts';
 import { parseCsv } from '../src/core/graph.ts';
-import { envelope } from '../src/core/output.ts';
+import { envelope, renderSuccess } from '../src/core/output.ts';
 import { resolveUser } from '../src/core/resolve.ts';
 import { auditLogPath, issueConfirmToken, requireApprovedTarget, verifyConfirmToken } from '../src/core/safety.ts';
 import { defineCommand } from '../src/core/types.ts';
@@ -100,6 +100,14 @@ describe('GraphClient', () => {
       truncated: true,
       hint: '2 of 62 shown: raise --top or pass --all.',
     });
+  });
+
+  test('a list summary survives --top: it lands in meta and prints above the table', () => {
+    const result = { items: [{ user: 'a' }], truncated: true, total: 3, summary: { staleUsers: 3 } };
+    expect(envelope('report stale', result).meta?.summary).toEqual({ staleUsers: 3 });
+    const text = renderSuccess('report stale', result, { format: 'table' });
+    expect(text.indexOf('staleUsers')).toBeLessThan(text.indexOf('user'));
+    expect(renderSuccess('report stale', result, { format: 'csv' })).not.toContain('staleUsers');
   });
 
   test('concurrent identical GETs share one request, each caller gets its own copy; later GETs go out again', async () => {

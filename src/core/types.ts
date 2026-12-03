@@ -159,6 +159,11 @@ export interface ListResult<T = unknown> {
   readonly total?: number;
   /** Sections Graph refused (e.g. a missing permission) while the rest was listed; moved into the envelope's `meta`. */
   readonly unavailable?: readonly { section: string; error: { code: string; message: string } }[];
+  /**
+   * Counts over the whole list, not just the rows shown (hygiene reports: how many stale users, wasted licences);
+   * moved into the envelope's `meta` and printed above the table, so it survives `--top` and `--csv`.
+   */
+  readonly summary?: Readonly<Record<string, unknown>>;
 }
 
 export function isListResult(value: unknown): value is ListResult {

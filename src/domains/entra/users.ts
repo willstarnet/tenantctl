@@ -13,7 +13,7 @@ import { compact, daysAgo, daysSince, isGuid, settle, shellQuote } from '../../c
  * directory.ts.
  */
 
-interface SignInActivity {
+export interface SignInActivity {
   lastSignInDateTime?: string | null;
   lastNonInteractiveSignInDateTime?: string | null;
   lastSuccessfulSignInDateTime?: string | null;

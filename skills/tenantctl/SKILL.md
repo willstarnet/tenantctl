@@ -257,11 +257,23 @@ the reason (packet loss, jitter, Wi-Fi). Call records need an app-only profile.
 - "X has no mailbox/Teams/Office" or a licence in error: `troubleshoot license <x>`.
 - "Users in group G don't get Y" or before changing a group: `troubleshoot group <g>`.
 
+**Hygiene reviews** ("clean up the tenant", "who still has access", "where do we waste licences", audit prep): the
+`report` lists. Each row has `severity`, `issue` and a runnable `next`; `meta.summary` holds the counts to quote.
+Read-only; propose the `next` commands, never run them in bulk without the user's go-ahead.
+- Leavers never offboarded, dead devices: `report stale --days 90` (licensed users first).
+- Licence savings: `report license-waste` (`summary.perSku[].wasted` × the user's unit price; Graph has no prices).
+- "Who can sign in with just a password?": `report mfa-gaps` (`summary.enforcement.requiredBy: none` is the worst
+  case).
+- Admin review: `report admins` (permanent vs PIM-eligible, admins without MFA, guests/apps with roles, GA count).
+- "What's shared outside?": `report external-sharing`; add `--link-days 30` for Anyone links (an audit search: the
+  summary gives `purview audit results <id>` when it is still running).
+
 ## Areas
 
 | Area           | For                                                                                                                                                                                                                                                                                                                                                                      |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `troubleshoot` | user, signin, device, mail, tenant, teams, app, enrollment, app-install, license, group                                                                                                                                                                                                                                                                                  |
+| `report`       | stale, license-waste, mfa-gaps, admins, external-sharing                                                                                                                                                                                                                                                                                                                 |
 | `investigate`  | user: is this account compromised? (risk, sign-in anomalies, mailbox rules and forwarding, MFA and role changes, consents, alerts)                                                                                                                                                                                                                                       |
 | `contain`      | user: lock out a compromised account in one approved plan                                                                                                                                                                                                                                                                                                                |
 | `offboard`     | user: leaver checklist in one approved plan                                                                                                                                                                                                                                                                                                                              |

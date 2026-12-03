@@ -1,4 +1,4 @@
-import { type AnyCommand, defineCommand } from '../../core/types.ts';
+import { type AnyCommand, type Context, defineCommand } from '../../core/types.ts';
 
 interface SharePointSettings {
   sharingCapability?: string;
@@ -35,7 +35,7 @@ const SHARING_MEANING: Record<string, string> = {
   externalUserAndGuestSharing: 'anyone, including anonymous "Anyone with the link" links',
 };
 
-function shapeSettings(s: SharePointSettings) {
+export function shapeSharePointSettings(s: SharePointSettings) {
   return {
     sharingCapability: s.sharingCapability ?? null,
     sharingMeans: SHARING_MEANING[s.sharingCapability ?? ''] ?? null,
@@ -63,6 +63,11 @@ function shapeSettings(s: SharePointSettings) {
 
 const SETTINGS_PATH = '/admin/sharepoint/settings';
 
+/** Tenant SharePoint/OneDrive settings, compact; shared by `sharepoint settings` and `report external-sharing`. */
+export async function getSharePointSettings(ctx: Context) {
+  return shapeSharePointSettings(await ctx.graph.get<SharePointSettings>(SETTINGS_PATH));
+}
+
 export const commands: AnyCommand[] = [
   defineCommand({
     domain: 'sharepoint',
@@ -83,7 +88,7 @@ export const commands: AnyCommand[] = [
     },
     async run(ctx) {
       const settings = await ctx.graph.get<SharePointSettings>(SETTINGS_PATH);
-      return ctx.full ? settings : shapeSettings(settings);
+      return ctx.full ? settings : shapeSharePointSettings(settings);
     },
   }),
   defineCommand({
