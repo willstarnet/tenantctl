@@ -12,7 +12,7 @@ import {
 } from './rules.ts';
 
 /*
- * Exchange admin features Graph lacks, through the Exchange Online PowerShell bridge (`ctx.exo`). Identities go
+ * Exchange admin features Graph lacks, as cmdlets over the Exchange admin API (`ctx.exo`). Identities go
  * straight to `-Identity`: Exchange resolves UPN, email, alias and display name itself and reports not-found or
  * ambiguous matches, which `exo()` maps to NOT_FOUND / AMBIGUOUS with a next step.
  */
@@ -26,7 +26,8 @@ const EXO_PERMISSIONS = {
 const QUARANTINE_PERMISSIONS = { ...EXO_PERMISSIONS, roles: ['Security Administrator'] };
 
 const BRIDGE_NOTE =
-  'Runs through Exchange Online PowerShell: needs pwsh 7 and the ExchangeOnlineManagement module (3.1+).';
+  'Runs Exchange admin cmdlets: needs `tenantctl auth login --service exchange` (app-only: Exchange.ManageAsApp) and ' +
+  'an Exchange role.';
 
 const MAILBOX_ARG = {
   name: 'mailbox',
@@ -50,7 +51,7 @@ function mapExoError(error: unknown): never {
   throw error;
 }
 
-/** `exoRun` with AMBIGUOUS / NOT_FOUND hints. One call = one PowerShell session; batch related steps. */
+/** `exoRun` with AMBIGUOUS / NOT_FOUND hints. Batch related steps: reads in one call run concurrently. */
 async function exo(ctx: Context, steps: ExoStep[]): Promise<Record<string, unknown>[][]> {
   try {
     return await exoRun(ctx.exo, steps);

@@ -95,7 +95,7 @@ function safeJson(text: string): unknown {
 }
 
 /**
- * A fake Exchange PowerShell runner. `handler` answers each step (by cmdlet and params) with the objects the
+ * A fake Exchange cmdlet runner. `handler` answers each step (by cmdlet and params) with the objects the
  * cmdlet would return, or throws to simulate a cmdlet error. Every step is recorded in `steps`.
  */
 export function fakeExo(
@@ -120,10 +120,13 @@ export function fakeExo(
   };
 }
 
-/** A Context whose Graph and Defender clients talk to the mock, with no real auth or retries. */
+/**
+ * A Context whose Graph and Defender clients talk to the mock, with no real auth or retries. `fresh` defaults to
+ * true: every test shares one config dir, so cached lookups from one test must not answer another's.
+ */
 export function mockContext(
   routes: MockRoute[],
-  options: { profile?: Partial<Profile>; full?: boolean; exo?: ExoRunner; approve?: boolean } = {},
+  options: { profile?: Partial<Profile>; full?: boolean; exo?: ExoRunner; approve?: boolean; fresh?: boolean } = {},
 ): { ctx: Context; calls: MockRequest[]; logs: string[] } {
   const mock = createGraphMock(routes);
   const logs: string[] = [];
@@ -143,6 +146,7 @@ export function mockContext(
     profileName: 'test',
     profile: { authMode: 'delegated', tenantId: 'tenant-test', ...options.profile },
     full: options.full ?? false,
+    fresh: options.fresh ?? true,
     log: (message) => logs.push(message),
     async requireApproval() {
       if (options.approve === false) throw new CliError('DENIED', 'The change was not approved');
@@ -164,7 +168,7 @@ export function page(value: unknown[], nextLink?: string): MockReply {
 
 /**
  * Run a command exactly as the CLI would (arg parsing, write gating, confirm flow, audit) against the mock.
- * Uses the static token set by test/setup.ts.
+ * Uses the static token set by test/setup.ts. `fresh` defaults to true, as in `mockContext`.
  */
 export async function runCommand(
   command: AnyCommand,
@@ -182,6 +186,8 @@ export async function runCommand(
     profile?: Partial<Profile>;
     /** `--budget` in seconds (default: none, every section is awaited). */
     budgetSeconds?: number;
+    /** `--fresh` (default true: no cached data from other tests). */
+    fresh?: boolean;
   } = {},
 ): Promise<{ outcome: Outcome; calls: MockRequest[] }> {
   const mock = createGraphMock(routes);
@@ -195,6 +201,7 @@ export async function runCommand(
       dryRun: options.dryRun ?? false,
       confirm: options.confirm,
       budgetSeconds: options.budgetSeconds,
+      fresh: options.fresh ?? true,
     },
     {
       profileName: 'test',

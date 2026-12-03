@@ -1,9 +1,10 @@
 import { kebab, parseArgs } from './args.ts';
 import { approvalSummary, approverFor, type Approver, bulkApprovalSummary, effectiveConfirmMode } from './approval.ts';
 import { Authenticator, decodeClaims, type Resource } from './auth.ts';
+import { type CacheContext, cached } from './cache.ts';
 import { DEFAULT_GRAPH_URL, type Profile, readSecrets, writesEnabled } from './config.ts';
 import { CliError, toCliError } from './errors.ts';
-import { createExoRunner, type ExoRunner } from './exo.ts';
+import { createExoRunner, EXO_SYSTEM_MAILBOX, type ExoConnection, type ExoRunner } from './exo.ts';
 import { type LiveRegion, terminalRegion } from './live.ts';
 import { GraphClient } from './graph.ts';
 import {
@@ -29,6 +30,8 @@ export interface GlobalOptions {
   confirm?: string;
   /** `--budget`: seconds a composite report waits for its sections; 0 waits for all. */
   budgetSeconds?: number;
+  /** `--fresh` / TENANTCTL_FRESH=1: ignore cached tenant data and refresh it. */
+  fresh?: boolean;
   /** `--targets` / `--targets-from`: run once per target, given as the command's first positional argument. */
   targets?: string[];
 }
@@ -41,7 +44,7 @@ export interface RunEnvironment {
   log?: (message: string) => void;
   /** Human approval; defaults to the profile's confirm mode. Tests inject a stub. */
   approver?: Approver;
-  /** Exchange PowerShell runner; tests inject a fake. */
+  /** Exchange admin cmdlet runner; tests inject a fake. */
   exo?: ExoRunner;
   /** Progress panel factory: default is a stderr region when stderr is a terminal; `null` turns it off (tests). */
   live?: (() => LiveRegion) | null;
@@ -96,27 +99,43 @@ export type Outcome =
   | { kind: 'result'; result: unknown }
   | { kind: 'confirm'; preview: unknown; token: string; expiresAt: string };
 
-/** App-only Exchange connections need the tenant's *.onmicrosoft.com domain; delegated ones the admin's UPN. */
-async function exoConnection(auth: Authenticator, graph: GraphClient, profile: Profile) {
-  const token = await auth.getToken('exchange');
-  if (profile.authMode === 'app') {
-    const org = await graph.get<{ value?: { verifiedDomains?: { name: string; isInitial?: boolean }[] }[] }>(
-      '/organization',
-      {
-        query: { $select: 'verifiedDomains' },
-      },
-    );
-    const initial = org.value?.[0]?.verifiedDomains?.find((d) => d.isInitial)?.name;
-    if (!initial) throw new CliError('CONFIG', "Could not find the tenant's .onmicrosoft.com domain for Exchange");
-    return { token, organization: initial };
-  }
+/**
+ * Exchange admin API requests name the tenant and a routing mailbox: the signed-in admin (delegated), or the
+ * tenant's system mailbox at its *.onmicrosoft.com domain (app-only, which has no mailbox of its own).
+ */
+async function exoConnection(token: string, graph: GraphClient, ctx: CacheContext): Promise<ExoConnection> {
+  const { profile } = ctx;
   const claims = decodeClaims(token);
-  return { token, userPrincipalName: claims.upn ?? claims.preferred_username ?? profile.exchangeAccount?.username };
+  const tenant = claims.tid ?? profile.tenantId ?? profile.exchangeAccount?.tenantId ?? profile.account?.tenantId;
+  if (!tenant) {
+    throw new CliError('CONFIG', 'Unknown tenant for Exchange Online', {
+      hint: 'Run `tenantctl auth login --service exchange`, or set the profile tenant with `tenantctl config init`.',
+    });
+  }
+  if (profile.authMode === 'app') {
+    const initial = await cached(ctx, 'exchange:initial-domain', 24 * 3600, async () => {
+      const org = await graph.get<{ value?: { verifiedDomains?: { name: string; isInitial?: boolean }[] }[] }>(
+        '/organization',
+        { query: { $select: 'verifiedDomains' } },
+      );
+      const name = org.value?.[0]?.verifiedDomains?.find((d) => d.isInitial)?.name;
+      if (!name) throw new CliError('CONFIG', "Could not find the tenant's .onmicrosoft.com domain for Exchange");
+      return name;
+    });
+    return { token, tenant, anchorMailbox: `APP:${EXO_SYSTEM_MAILBOX}@${initial}` };
+  }
+  const upn = claims.upn ?? claims.preferred_username ?? profile.exchangeAccount?.username;
+  if (!upn) {
+    throw new CliError('AUTH_REQUIRED', 'The Exchange Online sign-in names no user', {
+      hint: 'Run `tenantctl auth login --service exchange` with an Exchange admin account.',
+    });
+  }
+  return { token, tenant, anchorMailbox: `UPN:${upn}` };
 }
 
 export function createContext(
   env: RunEnvironment,
-  options: Pick<GlobalOptions, 'full' | 'debug' | 'budgetSeconds'>,
+  options: Pick<GlobalOptions, 'full' | 'debug' | 'budgetSeconds' | 'fresh'>,
 ): Context {
   const log = env.log ?? ((message: string) => process.stderr.write(`${message}\n`));
   const auth = new Authenticator(env.profileName, env.profile, readSecrets());
@@ -145,7 +164,10 @@ export function createContext(
     debug,
     versioned: false,
   });
-  const exo = env.exo ?? createExoRunner(() => exoConnection(auth, graph, env.profile), debug);
+  const cacheScope = { profileName: env.profileName, profile: env.profile, fresh: options.fresh ?? false };
+  const exo =
+    env.exo ??
+    createExoRunner(async () => exoConnection(await token('exchange'), graph, cacheScope), { fetch: env.fetch, debug });
   const approver = env.approver ?? approverFor(effectiveConfirmMode(env.profile));
   const live =
     env.live === undefined
@@ -160,6 +182,7 @@ export function createContext(
     profileName: env.profileName,
     profile: env.profile,
     full: options.full,
+    fresh: cacheScope.fresh,
     live,
     log,
     async requireApproval(summary) {

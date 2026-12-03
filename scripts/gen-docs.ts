@@ -41,7 +41,7 @@ function commandSection(command: AnyCommand): string {
   const perms = [
     delegated?.length ? `delegated \`${delegated.join('`, `')}\`` : '',
     application?.length ? `application \`${application.join('`, `')}\`` : '',
-    exchange ? 'Exchange Online PowerShell (`Exchange.Manage` / `Exchange.ManageAsApp`)' : '',
+    exchange ? 'Exchange Online admin API (`Exchange.Manage` / `Exchange.ManageAsApp`)' : '',
     defender?.length ? `Defender for Endpoint \`${defender.join('`, `')}\`` : '',
     roles?.length ? `role ${roles.join(' or ')}` : '',
   ].filter(Boolean);

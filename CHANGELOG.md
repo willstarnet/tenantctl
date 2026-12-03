@@ -23,6 +23,9 @@ All notable changes are listed here. The format follows
   then (sign-in logs often take 15-60 s) is listed under `unavailable` with code `TIMEOUT` and the verdict says it
   is still loading. `--budget <seconds>` (or `TENANTCTL_BUDGET`) changes the wait; `--budget 0` waits for everything.
 - Sections of one report asking Graph the same thing at the same time share one request.
+- Exchange admin commands (permissions, forwarding, distribution lists, quarantine, holds, transport rules) no longer
+  need PowerShell 7 or the ExchangeOnlineManagement module, and answer in about a second instead of several: they
+  call Exchange Online directly. `TENANTCTL_PWSH` is gone.
 
 ## [0.2.4] - 2026-11-20
 

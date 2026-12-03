@@ -58,8 +58,8 @@ tenantctl config init --mode app --tenant contoso.onmicrosoft.com --client-id <a
 
 Some features use other Microsoft APIs and need one more sign-in:
 
-- **Exchange admin** (mailbox permissions, forwarding, distribution lists, quarantine, holds): PowerShell 7 with the
-  ExchangeOnlineManagement module, then `tenantctl auth login --service exchange`.
+- **Exchange admin** (mailbox permissions, forwarding, distribution lists, quarantine, holds):
+  `tenantctl auth login --service exchange` with an Exchange admin account. Nothing else to install.
 - **Defender for Endpoint device actions** (isolate, scan): your own app registration with WindowsDefenderATP
   permissions, then `tenantctl auth login --service defender`.
 

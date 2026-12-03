@@ -32,7 +32,8 @@ src/core/types.ts          defineCommand, ArgSpec, Context, ListResult, Risk
 src/core/execute.ts        write gating, human approval, confirm tokens (token mode), audit, permission hints
 src/core/approval.ts       confirm modes, env-can-only-strengthen, OS dialog and terminal prompt
 src/core/graph.ts          GraphClient: retries, paging, errors, $batch; seg() and odata() encoders
-src/core/exo.ts            Exchange Online PowerShell bridge (fixed script, parameters as data)
+src/core/exo.ts            Exchange admin cmdlets over HTTPS (InvokeCommand; parameters as JSON data)
+src/core/cache.ts          disk cache for rarely changing tenant data (per profile + tenant; --fresh bypasses)
 src/core/resolve.ts        resolveUser / resolveGroup / pickOne (names -> ids, AMBIGUOUS errors)
 src/core/auth.ts           MSAL per resource (Graph, Exchange, Defender)
 src/core/secretStore.ts    encrypted token cache; key in Keychain / libsecret / DPAPI / file
@@ -104,7 +105,7 @@ disabled, 8 ambiguous, 9 throttled, 10 not approved by a person.
 
 Tests use `test/helpers/graphMock.ts` and cover behaviour a user would notice: the right Graph call and filter,
 target resolution, output shaping, and that destructive commands preview and wait for approval. `fakeExo()` stands
-in for Exchange PowerShell and `runCommand(..., { approve })` for the person. A bug fix starts with a test that
+in for Exchange cmdlets and `runCommand(..., { approve })` for the person. A bug fix starts with a test that
 reproduces it. Test data uses `contoso.com`-style names, never real tenant data.
 
 ## Pull requests

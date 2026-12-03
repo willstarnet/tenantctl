@@ -43,6 +43,7 @@ function parseGlobals(argv: string[]): ParsedGlobals {
     debug: false,
     dryRun: false,
     budgetSeconds: defaultBudget(),
+    fresh: /^(1|true|yes|on)$/i.test(process.env.TENANTCTL_FRESH ?? ''),
     help: false,
     version: false,
     stream: false,
@@ -94,6 +95,9 @@ function parseGlobals(argv: string[]): ParsedGlobals {
         break;
       case '--full':
         out.full = true;
+        break;
+      case '--fresh':
+        out.fresh = true;
         break;
       case '--profile':
         out.profile = value();
@@ -163,7 +167,8 @@ function rootHelp(): string {
     '  --budget <seconds>       How long a report (troubleshoot, ...) waits for slow sections (default 10; 0: no limit)',
     '  --stream                 JSON lines: report sections as they land, then the result (TENANTCTL_STREAM=1)',
     '  --confirm <token>        confirmMode token only: execute a destructive change previewed earlier',
-    '  --debug                  Log every Graph request to stderr',
+    '  --fresh                  Ignore cached tenant data (licenses, domains, name lookups) and refresh it',
+    '  --debug                  Log every Graph and Exchange request to stderr',
     '  -h, --help               Help for any area or command',
     '',
     'Exit codes: 0 ok, 1 error, 2 usage, 3 confirmation required (token mode), 4 sign-in required, 5 permission denied,',
@@ -217,7 +222,7 @@ function commandHelp(command: AnyCommand): string {
     lines.push('', 'Permissions:');
     if (delegated?.length) lines.push(`  delegated:   ${delegated.join(', ')}`);
     if (application?.length) lines.push(`  application: ${application.join(', ')}`);
-    if (exchange) lines.push('  exchange:    Exchange Online PowerShell (tenantctl auth login --service exchange)');
+    if (exchange) lines.push('  exchange:    Exchange Online admin API (tenantctl auth login --service exchange)');
     if (defender?.length) lines.push(`  defender:    ${defender.join(', ')} (WindowsDefenderATP)`);
     if (roles?.length) lines.push(`  admin role:  ${roles.join(' or ')}`);
   } else if (command.domain === 'graph') {
@@ -344,8 +349,8 @@ async function main(argv: string[]): Promise<number> {
 }
 
 const code = await main(process.argv.slice(2));
-// Sections a report stopped waiting for (--budget) may still hold sockets or a pwsh child open; once the output is
-// flushed nothing else is wanted from them.
+// Sections a report stopped waiting for (--budget) may still hold sockets open; once the output is flushed nothing
+// else is wanted from them.
 const flushed = Promise.withResolvers<void>();
 process.stdout.write('', () => flushed.resolve());
 await flushed.promise;

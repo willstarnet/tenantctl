@@ -65,8 +65,9 @@ export interface Permissions {
   /** Directory/Intune/Defender role the signed-in admin needs in delegated mode, if any. */
   readonly roles?: readonly string[];
   /**
-   * Uses the Exchange Online PowerShell bridge: delegated `Exchange.Manage` (via `auth login --service exchange`)
-   * or application `Exchange.ManageAsApp` on Office 365 Exchange Online, plus the Exchange RBAC role in `roles`.
+   * Runs Exchange Online admin cmdlets (`ctx.exo`): delegated `Exchange.Manage` (via `auth login --service
+   * exchange`) or application `Exchange.ManageAsApp` on Office 365 Exchange Online, plus the Exchange RBAC role in
+   * `roles`.
    */
   readonly exchange?: boolean;
   /** Defender for Endpoint (WindowsDefenderATP) permissions, same names delegated and app-only. */
@@ -77,12 +78,14 @@ export interface Context {
   readonly graph: GraphClient;
   /** Defender for Endpoint API (`https://api.security.microsoft.com/api`), same client semantics as Graph. */
   readonly defender: GraphClient;
-  /** Exchange Online PowerShell bridge for admin features Graph lacks. */
+  /** Exchange Online admin cmdlets (the Exchange admin API) for features Graph lacks. */
   readonly exo: ExoRunner;
   readonly profileName: string;
   readonly profile: Profile;
   /** `--full`: return raw Graph objects instead of the compact shape. */
   readonly full: boolean;
+  /** `--fresh`: ignore cached tenant data (SKUs, domains, name lookups) and refresh it. */
+  readonly fresh: boolean;
   /** Progress/diagnostic output to stderr; never to stdout. */
   log(message: string): void;
   /**

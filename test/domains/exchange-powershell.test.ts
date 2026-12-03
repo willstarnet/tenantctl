@@ -1,9 +1,17 @@
 import { describe, expect, test } from 'bun:test';
 import { CliError } from '../../src/core/errors.ts';
 import type { Outcome } from '../../src/core/execute.ts';
-import type { ExoStep } from '../../src/core/exo.ts';
+import { createExoRunner, type ExoConnection, type ExoStep, exoRun } from '../../src/core/exo.ts';
 import { commands, flattenMailboxPermissions } from '../../src/domains/exchange/index.ts';
-import { commandById, fakeExo, page, runCommand, type MockRoute } from '../helpers/graphMock.ts';
+import {
+  commandById,
+  createGraphMock,
+  fakeExo,
+  type MockReply,
+  type MockRoute,
+  page,
+  runCommand,
+} from '../helpers/graphMock.ts';
 
 const JANE = { id: 'u1', displayName: 'Jane Doe', userPrincipalName: 'jane@contoso.com', mail: 'jane@contoso.com' };
 const janeRoute: MockRoute = { path: '/users/jane@contoso.com', reply: { body: JANE } };
@@ -65,10 +73,10 @@ describe('exchange forwarding (mailbox level)', () => {
     });
   });
 
-  test('degrades to { error, hint } when the bridge fails, keeping inbox-rule results', async () => {
+  test('degrades to { error, hint } when Exchange is unavailable, keeping inbox-rule results', async () => {
     const exo = {
       async run(): Promise<never> {
-        throw new CliError('CONFIG', 'Exchange admin commands need PowerShell 7 (pwsh)', { hint: 'Install pwsh' });
+        throw new CliError('AUTH_REQUIRED', 'Not signed in to Exchange Online', { hint: 'Run auth login' });
       },
     };
     const { outcome } = await run('exchange forwarding', ['jane@contoso.com'], [janeRoute, domainsRoute, noRules], {
@@ -78,7 +86,7 @@ describe('exchange forwarding (mailbox level)', () => {
       forwardsViaInboxRules: false,
       forwardsViaMailbox: null,
       forwardsExternally: null,
-      mailboxForwarding: { error: 'Exchange admin commands need PowerShell 7 (pwsh)', hint: 'Install pwsh' },
+      mailboxForwarding: { error: 'Not signed in to Exchange Online', hint: 'Run auth login' },
     });
   });
 
@@ -437,5 +445,228 @@ describe('exchange rules audit batching', () => {
       flaggedCount: 0,
       errors: [{ user: 'u3@contoso.com', code: 'MailboxNotEnabledForRESTAPI' }],
     });
+  });
+});
+
+describe('Exchange admin API runner (InvokeCommand)', () => {
+  const INVOKE = '/adminapi/beta/tenant-1/InvokeCommand';
+  const delegated: ExoConnection = { token: 'exo-token', tenant: 'tenant-1', anchorMailbox: 'UPN:admin@contoso.com' };
+
+  function runner(routes: MockRoute[], options: { sleeps?: number[] } = {}) {
+    const mock = createGraphMock(routes);
+    const exo = createExoRunner(async () => delegated, {
+      fetch: mock.fetch,
+      sleep: async (ms) => {
+        options.sleeps?.push(ms);
+      },
+    });
+    return { exo, calls: mock.calls };
+  }
+
+  /** The cmdlet a recorded request asked for. */
+  function cmdletOf(body: unknown): unknown {
+    if (!body || typeof body !== 'object' || !('CmdletInput' in body)) return undefined;
+    const input = body.CmdletInput;
+    return input && typeof input === 'object' && 'CmdletName' in input ? input.CmdletName : undefined;
+  }
+
+  const cmdletError = (status: number, detail: string): MockReply => ({
+    status,
+    body: {
+      error: {
+        code: status === 404 ? 'NotFound' : 'BadRequest',
+        message: 'Error executing cmdlet',
+        details: [{ code: 'Context', message: detail, target: '' }],
+      },
+    },
+  });
+
+  test('posts the cmdlet and parameters with the routing headers, returning plain selected values', async () => {
+    const { exo, calls } = runner([
+      {
+        method: 'POST',
+        path: INVOKE,
+        reply: {
+          body: {
+            '@adminapi.warnings': [],
+            value: [
+              {
+                'GrantSendOnBehalfTo@odata.type': '#Collection(String)',
+                GrantSendOnBehalfTo: ['bob'],
+                'WhenCreated@data.type': 'System.DateTime',
+                WhenCreated: '2026-03-10T14:52:22.0000000+00:00',
+              },
+            ],
+          },
+        },
+      },
+    ]);
+    const [rows] = await exoRun(exo, [
+      {
+        cmdlet: 'Get-Mailbox',
+        params: { Identity: "o'brien@contoso.com" },
+        select: ['GrantSendOnBehalfTo', 'WhenCreated', 'ForwardingSmtpAddress'],
+      },
+    ]);
+    expect(rows).toEqual([
+      { GrantSendOnBehalfTo: ['bob'], WhenCreated: '2026-03-10T14:52:22.0000000Z', ForwardingSmtpAddress: null },
+    ]);
+    expect(calls).toHaveLength(1);
+    const call = calls[0];
+    expect(call?.query).toEqual({ $select: 'GrantSendOnBehalfTo,WhenCreated,ForwardingSmtpAddress' });
+    expect(call?.body).toEqual({
+      CmdletInput: { CmdletName: 'Get-Mailbox', Parameters: { Identity: "o'brien@contoso.com" } },
+    });
+    expect(call?.headers).toMatchObject({
+      Authorization: 'Bearer exo-token',
+      'X-AnchorMailbox': 'UPN:admin@contoso.com',
+      'X-ResponseFormat': 'json',
+      Prefer: 'odata.maxpagesize=1000',
+    });
+  });
+
+  test('hashtable parameters are tagged so Exchange parses them (Send on Behalf add/remove)', async () => {
+    const { exo, calls } = runner([{ method: 'POST', path: INVOKE, reply: { body: { value: [] } } }]);
+    await exoRun(exo, [
+      { cmdlet: 'Set-Mailbox', params: { Identity: 'shared@contoso.com', GrantSendOnBehalfTo: { Add: 'bob' } } },
+    ]);
+    expect(calls[0]?.body).toEqual({
+      CmdletInput: {
+        CmdletName: 'Set-Mailbox',
+        Parameters: {
+          Identity: 'shared@contoso.com',
+          GrantSendOnBehalfTo: { '@odata.type': '#Exchange.GenericHashTable', Add: 'bob' },
+        },
+      },
+    });
+  });
+
+  test('ResultSize Unlimited follows @odata.nextLink with the same request until the last page', async () => {
+    const next = `https://outlook.office365.com${INVOKE}?$skiptoken=page2`;
+    const { exo, calls } = runner([
+      {
+        method: 'POST',
+        path: INVOKE,
+        reply: (req) =>
+          req.query.$skiptoken
+            ? { body: { value: [{ Name: 'c' }] } }
+            : { body: { value: [{ Name: 'a' }, { Name: 'b' }], '@odata.nextLink': next } },
+      },
+    ]);
+    const [rows] = await exoRun(exo, [
+      { cmdlet: 'Get-DistributionGroup', params: { ResultSize: 'Unlimited' }, select: ['Name'] },
+    ]);
+    expect(rows?.map((r) => r.Name)).toEqual(['a', 'b', 'c']);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.body).toEqual(calls[0]?.body);
+  });
+
+  test('a numeric ResultSize caps the page and does not follow nextLink past it', async () => {
+    const { exo, calls } = runner([
+      {
+        method: 'POST',
+        path: INVOKE,
+        reply: {
+          body: {
+            value: [{ Name: 'a' }, { Name: 'b' }, { Name: 'c' }],
+            '@odata.nextLink': `https://outlook.office365.com${INVOKE}?$skiptoken=x`,
+          },
+        },
+      },
+    ]);
+    const [rows] = await exoRun(exo, [{ cmdlet: 'Get-DistributionGroup', params: { ResultSize: 3 } }]);
+    expect(rows).toHaveLength(3);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.headers.Prefer).toBe('odata.maxpagesize=3');
+  });
+
+  test('a cmdlet error keeps the PowerShell message and maps to NOT_FOUND', async () => {
+    const { exo } = runner([
+      {
+        method: 'POST',
+        path: INVOKE,
+        reply: cmdletError(
+          404,
+          "Ex6F9304|Microsoft.Exchange.Configuration.Tasks.ManagementObjectNotFoundException|The operation couldn't be performed because object 'nobody' couldn't be found on 'DM8PR16A01DC001'.",
+        ),
+      },
+    ]);
+    const error = (await exoRun(exo, [{ cmdlet: 'Get-Mailbox', params: { Identity: 'nobody' } }]).catch(
+      (e: unknown) => e,
+    )) as CliError;
+    expect(error.code).toBe('NOT_FOUND');
+    expect(error.message).toBe(
+      "Get-Mailbox: The operation couldn't be performed because object 'nobody' couldn't be found on 'DM8PR16A01DC001'.",
+    );
+  });
+
+  test('a refused cmdlet (403, no body) is FORBIDDEN; a rejected token fails the run with a sign-in hint', async () => {
+    const refused = runner([{ method: 'POST', path: INVOKE, reply: { status: 403, body: '' } }]);
+    const forbidden = (await exoRun(refused.exo, [{ cmdlet: 'Get-QuarantineMessage' }]).catch(
+      (e: unknown) => e,
+    )) as CliError;
+    expect(forbidden.code).toBe('FORBIDDEN');
+
+    const rejected = runner([{ method: 'POST', path: INVOKE, reply: { status: 401, body: '' } }]);
+    const auth = (await rejected.exo.run([{ cmdlet: 'Get-Mailbox' }]).catch((e: unknown) => e)) as CliError;
+    expect(auth.code).toBe('AUTH_FAILED');
+    expect(auth.hint).toContain('tenantctl auth login --service exchange');
+  });
+
+  test('non-terminating @adminapi.errors on a 200 fail the step', async () => {
+    const { exo } = runner([
+      {
+        method: 'POST',
+        path: INVOKE,
+        reply: { body: { value: [], '@adminapi.errors': ['|Microsoft.Exchange.X|Access denied to mailbox.'] } },
+      },
+    ]);
+    const [result] = await exo.run([{ cmdlet: 'Get-MailboxStatistics', params: { Identity: 'x' } }]);
+    expect(result).toEqual({ ok: false, data: [], error: 'Access denied to mailbox.' });
+  });
+
+  test('throttling (429) waits Retry-After and retries', async () => {
+    let attempts = 0;
+    const sleeps: number[] = [];
+    const { exo } = runner(
+      [
+        {
+          method: 'POST',
+          path: INVOKE,
+          reply: () =>
+            ++attempts === 1
+              ? { status: 429, headers: { 'retry-after': '2' }, body: { error: { message: 'Too many requests' } } }
+              : { body: { value: [{ Name: 'a' }] } },
+        },
+      ],
+      { sleeps },
+    );
+    const [rows] = await exoRun(exo, [{ cmdlet: 'Get-Mailbox' }]);
+    expect(rows).toEqual([{ Name: 'a' }]);
+    expect(sleeps).toEqual([2000]);
+  });
+
+  test('a failed step stops later steps unless it continues on error', async () => {
+    const steps = (continueOnError: boolean): ExoStep[] => [
+      { cmdlet: 'Get-Mailbox', params: { Identity: 'missing' }, continueOnError },
+      { cmdlet: 'Set-Mailbox', params: { Identity: 'x', HiddenFromAddressListsEnabled: true } },
+    ];
+    const routes: MockRoute[] = [
+      {
+        method: 'POST',
+        path: INVOKE,
+        reply: (req) =>
+          cmdletOf(req.body) === 'Get-Mailbox'
+            ? cmdletError(404, "|Microsoft.Exchange.X|Couldn't find 'missing' as a recipient.")
+            : { body: { value: [] } },
+      },
+    ];
+    const stopped = runner(routes);
+    expect(await stopped.exo.run(steps(false))).toHaveLength(1);
+    expect(stopped.calls.map((c) => cmdletOf(c.body))).toEqual(['Get-Mailbox']);
+
+    const continued = runner(routes);
+    const results = await continued.exo.run(steps(true));
+    expect(results.map((r) => r.ok)).toEqual([false, true]);
   });
 });

@@ -175,8 +175,9 @@ export const commands: AnyCommand[] = [
         choices: ['graph', 'exchange', 'defender'],
         default: 'graph',
         description:
-          'What to sign in to: graph (everything except the items below), exchange (Exchange admin commands that ' +
-          'run through PowerShell), defender (Defender for Endpoint device actions).',
+          'What to sign in to: graph (everything except the items below), exchange (Exchange admin commands: ' +
+          'permissions, forwarding, distribution lists, quarantine, holds), defender (Defender for Endpoint device ' +
+          'actions).',
       },
       {
         name: 'scopes',

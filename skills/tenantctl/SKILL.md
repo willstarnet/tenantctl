@@ -257,5 +257,5 @@ Some things are still out of reach. When the user asks for one, say so and name 
 - **Teams PowerShell or admin center:** Teams policies and voice.
 - **Defender portal:** live response, Tenant Allow/Block List.
 
-Exchange admin commands need PowerShell 7 with the ExchangeOnlineManagement module and the Exchange sign-in. If
-they fail with `CONFIG`, relay the install hint.
+Exchange admin commands need the Exchange sign-in (`tenantctl auth login --service exchange`) and an Exchange role;
+nothing else to install. If they fail with `AUTH_REQUIRED` or `FORBIDDEN`, relay the hint.

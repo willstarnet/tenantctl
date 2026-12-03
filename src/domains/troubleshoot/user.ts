@@ -195,7 +195,7 @@ interface ForwardingCheck extends MailboxForwarding {
 
 /**
  * Mailbox-level forwarding (set in OWA or by an admin) is invisible to Graph and a favourite persistence trick
- * after an account takeover, so it is checked through the Exchange PowerShell bridge.
+ * after an account takeover, so it is checked through the Exchange admin API.
  */
 async function mailboxForwarding(ctx: Context, upn: string): Promise<ForwardingCheck> {
   const [forwarding, domains] = await Promise.all([
@@ -247,7 +247,7 @@ export const commands: AnyCommand[] = [
       'Start here for any "X can\'t sign in / get email / use Teams" request. Checks run in parallel and each ' +
       'degrades on its own: `unavailable` lists sections that could not be checked (usually a missing permission ' +
       "or licence, e.g. sign-in logs need Entra ID P1, risk needs P2, another user's mailbox needs app-only auth, " +
-      'mailbox-level forwarding needs `tenantctl auth login --service exchange` and pwsh). `findings` is ranked high > ' +
+      'mailbox-level forwarding needs `tenantctl auth login --service exchange`). `findings` is ranked high > ' +
       'medium > low > info, each with the command to investigate or fix it; `verdict` is a one-line answer to ' +
       'relay to the user. Sign-in failures are grouped by error code and marked "still failing" when no successful ' +
       'sign-in followed them. Mailbox forwarding (inbox rules and the mailbox-level setting) outside the company is ' +

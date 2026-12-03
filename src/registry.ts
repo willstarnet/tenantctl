@@ -93,6 +93,7 @@ export const GLOBAL_FLAGS = [
   'dryRun',
   'debug',
   'budget',
+  'fresh',
   'stream',
   'targets',
   'targetsFrom',

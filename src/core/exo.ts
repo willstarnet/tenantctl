@@ -1,12 +1,11 @@
 import { CliError, type ErrorCode } from './errors.ts';
 
 /**
- * Exchange Online admin features that Graph lacks (mailbox permissions, shared mailboxes, mailbox forwarding,
- * distribution lists, quarantine, holds) run through the ExchangeOnlineManagement PowerShell module, connected
- * with an access token this CLI already holds (`Connect-ExchangeOnline -AccessToken`, module 3.1+).
- *
- * The script text is fixed. Cmdlet names come from code; the token, organization and every parameter value
- * travel in environment variables as JSON and are splatted, so user input never becomes PowerShell source.
+ * Exchange Online admin features Graph lacks (mailbox permissions, shared mailboxes, mailbox forwarding,
+ * distribution lists, quarantine, holds) run as cmdlets over the Exchange admin API: the HTTPS endpoint the
+ * ExchangeOnlineManagement 3.x module itself calls (`POST /adminapi/beta/{tenant}/InvokeCommand` with
+ * `{ CmdletInput: { CmdletName, Parameters } }`), with the Exchange token this CLI already holds. One request per
+ * cmdlet (plus pages), no PowerShell. Cmdlet names come from code; parameter values travel as JSON data.
  */
 export interface ExoStep {
   /** Verb-Noun cmdlet name; always a constant in the calling command. */
@@ -30,81 +29,45 @@ export interface ExoRunner {
 
 export interface ExoConnection {
   token: string;
-  /** App-only: the tenant's *.onmicrosoft.com domain. */
-  organization?: string;
-  /** Delegated: the signed-in admin's UPN. */
-  userPrincipalName?: string;
+  /** Tenant id (or a tenant domain) in the request path. */
+  tenant: string;
+  /** `X-AnchorMailbox` routing hint: `UPN:<admin>` delegated, `APP:` + {@link EXO_SYSTEM_MAILBOX} app-only. */
+  anchorMailbox: string;
 }
 
+export interface ExoRunnerOptions {
+  fetch?: typeof fetch;
+  debug?: (message: string) => void;
+  maxRetries?: number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/** Arbitration mailbox every tenant has; app-only requests (no admin mailbox) are routed by it, `@<initial domain>`. */
+export const EXO_SYSTEM_MAILBOX = 'SystemMailbox{bb558c35-97f1-4cb9-8ff7-d53741dc928c}';
+
+const ADMIN_API = 'https://outlook.office365.com/adminapi/beta';
 const CMDLET = /^[A-Z][A-Za-z]+-[A-Z][A-Za-z]+$/;
-const BEGIN = '<<<M365-EXO-JSON>>>';
-const END = '<<<M365-EXO-END>>>';
+/** Reads have no side effects, so a run of them goes out at once; writes keep their order. */
+const READ = /^Get-/;
+/** The module's page size and its result cap when a cmdlet gets no ResultSize. */
+const PAGE_SIZE = 1000;
 const TIMEOUT_MS = 240_000;
+const MAX_RETRY_WAIT_MS = 30_000;
+const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
+/** Transient server-side failures the module retries (its `$RetryableExceptions`). */
+const RETRYABLE_EXCEPTION =
+  /DCOverloadedException|SuitabilityDirectoryException|ServerInMMException|ADServerSettingsChangedException|StorageTransientException/;
 
-const SCRIPT = `
-$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
-$WarningPreference = 'SilentlyContinue'
-function Out-Result($value) { [Console]::Out.Write('${BEGIN}' + (ConvertTo-Json -InputObject $value -Depth 8 -Compress) + '${END}') }
-function ConvertTo-Plain($object, $properties) {
-  if ($null -eq $properties -or $properties.Count -eq 0) { $properties = @($object.PSObject.Properties.Name) }
-  $plain = [ordered]@{}
-  foreach ($name in $properties) {
-    $value = $object.$name
-    if ($null -eq $value -or $value -is [string] -or $value -is [bool] -or $value -is [int] -or $value -is [long] -or $value -is [double]) { $plain[$name] = $value }
-    elseif ($value -is [datetime]) { $plain[$name] = $value.ToUniversalTime().ToString('o') }
-    elseif ($value -is [System.Collections.IEnumerable]) { $plain[$name] = @($value | ForEach-Object { "$_" }) }
-    else { $plain[$name] = "$value" }
-  }
-  $plain
-}
-try { Import-Module ExchangeOnlineManagement -MinimumVersion 3.1.0 -ErrorAction Stop }
-catch { Out-Result @{ ok = $false; stage = 'module'; message = $_.Exception.Message }; exit 0 }
-$steps = @($env:TENANTCTL_EXO_STEPS | ConvertFrom-Json -AsHashtable)
-$connect = @{ AccessToken = $env:TENANTCTL_EXO_TOKEN; ShowBanner = $false; CommandName = @($steps | ForEach-Object { $_.cmdlet } | Select-Object -Unique) }
-if ($env:TENANTCTL_EXO_ORG) { $connect.Organization = $env:TENANTCTL_EXO_ORG } else { $connect.UserPrincipalName = $env:TENANTCTL_EXO_UPN }
-try { Connect-ExchangeOnline @connect | Out-Null }
-catch { Out-Result @{ ok = $false; stage = 'connect'; message = $_.Exception.Message }; exit 0 }
-$results = [System.Collections.ArrayList]::new()
-foreach ($step in $steps) {
-  $params = if ($step.params) { $step.params } else { @{} }
-  try {
-    $output = & $step.cmdlet @params
-    $data = @($output | Where-Object { $null -ne $_ } | ForEach-Object { ConvertTo-Plain $_ $step.select })
-    [void]$results.Add(@{ ok = $true; data = $data })
-  } catch {
-    [void]$results.Add(@{ ok = $false; data = @(); error = $_.Exception.Message })
-    if (-not $step.continueOnError) { break }
-  }
-}
-Disconnect-ExchangeOnline -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
-Out-Result @{ ok = $true; results = @($results) }
-`;
-
-/** pwsh -EncodedCommand takes base64 of UTF-16LE. */
-const ENCODED_SCRIPT = Buffer.from(SCRIPT, 'utf16le').toString('base64');
-
-interface ScriptOutput {
-  ok: boolean;
-  stage?: 'module' | 'connect';
-  message?: string;
-  results?: ExoStepResult[];
-}
-
-function pwshPath(): string {
-  const found = process.env.TENANTCTL_PWSH || Bun.which('pwsh');
-  if (!found) {
-    const install =
-      process.platform === 'darwin'
-        ? '`brew install powershell`'
-        : process.platform === 'win32'
-          ? '`winget install Microsoft.PowerShell`'
-          : "Microsoft's package repository (https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-linux)";
-    throw new CliError('CONFIG', 'Exchange admin commands need PowerShell 7 (pwsh)', {
-      hint: `Install PowerShell 7 with ${install}, then \`pwsh -c "Install-Module ExchangeOnlineManagement -Scope CurrentUser"\`.`,
-    });
-  }
-  return found;
+interface InvokeResponse {
+  value?: Record<string, unknown>[];
+  '@odata.nextLink'?: string;
+  /** Non-terminating cmdlet errors on an otherwise successful response. */
+  '@adminapi.errors'?: string[];
+  error?: {
+    message?: string;
+    details?: { message?: string }[];
+    innererror?: { internalexception?: { message?: string } };
+  };
 }
 
 /** Map an Exchange error message to the CLI's error codes so agents branch the same way as for Graph. */
@@ -116,71 +79,187 @@ export function exoErrorCode(message: string): ErrorCode {
   return 'GRAPH_ERROR';
 }
 
-export function createExoRunner(connect: () => Promise<ExoConnection>, debug?: (message: string) => void): ExoRunner {
+/**
+ * Exchange reports cmdlet failures as `<id>|<exception type>|<message>` in `error.details[0].message`, others in
+ * the inner exception: keep just the message a person would see in PowerShell.
+ */
+function cmdletMessage(raw: string): string {
+  return raw.replace(/^[A-Za-z0-9]*\|[\w.`]+\|/, '').trim();
+}
+
+function errorMessage(body: InvokeResponse | undefined): string | undefined {
+  const error = body?.error;
+  const raw = error?.details?.[0]?.message || error?.innererror?.internalexception?.message || error?.message;
+  return raw ? cmdletMessage(raw) : undefined;
+}
+
+/**
+ * Plain values, as the cmdlets' PowerShell output read: `@odata.type` / `@data.type` annotations dropped, dates in
+ * UTC ISO form, and every selected property present (null when Exchange left it out).
+ */
+function plainRow(row: Record<string, unknown>, select: string[] | undefined): Record<string, unknown> {
+  const keys = select?.length ? select : Object.keys(row).filter((key) => !key.includes('@'));
+  const out: Record<string, unknown> = {};
+  for (const key of keys) {
+    let value = row[key] ?? null;
+    if (typeof value === 'string' && row[`${key}@data.type`] === 'System.DateTime' && /[+-]\d\d:\d\d$/.test(value)) {
+      value = value.endsWith('+00:00') ? `${value.slice(0, -6)}Z` : new Date(value).toISOString();
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
+/** `ResultSize` as the module reads it: a count, `Unlimited`, or (absent) one page. */
+function resultSize(params: Record<string, unknown> | undefined): number {
+  const size = params?.ResultSize;
+  if (size === 'Unlimited') return Number.POSITIVE_INFINITY;
+  const count = Number(size);
+  return size !== undefined && Number.isInteger(count) && count > 0 ? count : PAGE_SIZE;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Date);
+}
+
+/** A hashtable parameter (`@{ Add = 'x' }`) as Exchange parses it: tagged `#Exchange.GenericHashTable`, nested too. */
+function hashtable(value: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { '@odata.type': '#Exchange.GenericHashTable' };
+  for (const [key, inner] of Object.entries(value)) out[key] = isPlainObject(inner) ? hashtable(inner) : inner;
+  return out;
+}
+
+/** Parameters typed the way the module sends them: hashtables tagged, dates as UTC ISO strings. */
+function cmdletParameters(params: Record<string, unknown> | undefined): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(params ?? {})) {
+    if (value instanceof Date) out[key] = value.toISOString();
+    else if (isPlainObject(value)) out[key] = hashtable(value);
+    else if (Array.isArray(value) && value.length && value.every(isPlainObject)) {
+      out[`${key}@odata.type`] = '#Collection(Exchange.GenericHashTable)';
+      out[key] = value;
+    } else out[key] = value;
+  }
+  return out;
+}
+
+export function createExoRunner(connect: () => Promise<ExoConnection>, options: ExoRunnerOptions = {}): ExoRunner {
+  const fetchImpl = options.fetch ?? fetch;
+  const maxRetries = options.maxRetries ?? 4;
+  const sleep = options.sleep ?? ((ms: number) => Bun.sleep(ms));
+  // One id for every request of this run: Exchange keeps them on the same server (no replication lag between steps).
+  const connectionId = crypto.randomUUID();
+
+  async function post(url: string, body: string, pageSize: number, connection: ExoConnection, cmdlet: string) {
+    const headers = {
+      Authorization: `Bearer ${connection.token}`,
+      Accept: 'application/json',
+      'Content-Type': 'application/json; charset=utf-8',
+      // Exchange sends an undecodable body with some refusals when gzip is accepted; payloads are small (`$select`).
+      'Accept-Encoding': 'identity',
+      'X-ResponseFormat': 'json',
+      'X-AnchorMailbox': connection.anchorMailbox,
+      'X-CmdletName': cmdlet,
+      Prefer: `odata.maxpagesize=${pageSize}`,
+      'connection-id': connectionId,
+      'client-request-id': crypto.randomUUID(),
+    };
+    for (let attempt = 0; ; attempt++) {
+      const started = Date.now();
+      let response: Response;
+      try {
+        response = await fetchImpl(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(TIMEOUT_MS) });
+      } catch (error) {
+        if ((error as Error).name === 'TimeoutError') {
+          throw new CliError('GRAPH_ERROR', `Exchange Online did not answer ${cmdlet} within ${TIMEOUT_MS / 1000} s`);
+        }
+        if (attempt >= maxRetries) {
+          throw new CliError('GRAPH_ERROR', `Network error calling Exchange Online: ${(error as Error).message}`);
+        }
+        await sleep(1000 * 2 ** attempt);
+        continue;
+      }
+      const text = await response.text();
+      options.debug?.(`POST ${url.split('?')[0]} ${cmdlet} -> ${response.status} (${Date.now() - started} ms)`);
+      let parsed: InvokeResponse | undefined;
+      try {
+        parsed = text ? (JSON.parse(text) as InvokeResponse) : undefined;
+      } catch {
+        // Gateway pages and empty refusals are not JSON; the status speaks for them.
+      }
+      const retryable =
+        RETRYABLE_STATUS.has(response.status) || (!response.ok && RETRYABLE_EXCEPTION.test(text.slice(0, 4000)));
+      if (retryable && attempt < maxRetries) {
+        const retryAfter = Number(response.headers.get('retry-after'));
+        const wait = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 1000 * 2 ** attempt;
+        await sleep(Math.min(wait, MAX_RETRY_WAIT_MS));
+        continue;
+      }
+      return { status: response.status, ok: response.ok, body: parsed };
+    }
+  }
+
+  async function runStep(step: ExoStep, connection: ExoConnection): Promise<ExoStepResult> {
+    const parameters = cmdletParameters(step.params);
+    const body = JSON.stringify({ CmdletInput: { CmdletName: step.cmdlet, Parameters: parameters } });
+    const select = step.select?.length ? `?$select=${encodeURIComponent(step.select.join(','))}` : '';
+    let url = `${ADMIN_API}/${encodeURIComponent(connection.tenant)}/InvokeCommand${select}`;
+    let remaining = resultSize(step.params);
+    const data: Record<string, unknown>[] = [];
+    for (;;) {
+      const pageSize = Math.min(remaining, PAGE_SIZE);
+      const response = await post(url, body, pageSize, connection, step.cmdlet);
+      if (response.status === 401) {
+        throw new CliError('AUTH_FAILED', `Exchange Online rejected the token (${step.cmdlet})`, {
+          hint:
+            'Delegated: run `tenantctl auth login --service exchange` with an Exchange admin account. App-only: the ' +
+            'app needs the Exchange.ManageAsApp application permission (Office 365 Exchange Online) and an Exchange ' +
+            'role assignment.',
+        });
+      }
+      if (!response.ok) {
+        const message =
+          errorMessage(response.body) ??
+          (response.status === 403
+            ? `Access denied: ${step.cmdlet} is not available to this identity (no Exchange role grants it)`
+            : `Exchange Online returned HTTP ${response.status}`);
+        return { ok: false, data: [], error: message };
+      }
+      const page = response.body ?? {};
+      const failure = page['@adminapi.errors']?.[0];
+      if (failure) return { ok: false, data: [], error: cmdletMessage(failure) };
+      const rows = page.value ?? [];
+      for (const row of rows) data.push(plainRow(row, step.select));
+      const next = page['@odata.nextLink'];
+      // The module's rule: follow the next page while more were asked for than this page could hold.
+      if (!next || (Number.isFinite(remaining) && (rows.length < pageSize || remaining <= pageSize))) break;
+      remaining -= pageSize;
+      url = next;
+    }
+    return { ok: true, data };
+  }
+
   return {
     async run(steps) {
       for (const step of steps) {
         if (!CMDLET.test(step.cmdlet)) throw new CliError('INTERNAL', `Invalid cmdlet name "${step.cmdlet}"`);
       }
-      const pwsh = pwshPath();
       const connection = await connect();
-      const started = Date.now();
-      // `-Command -` silently drops multi-line function definitions; the constant script goes as -EncodedCommand.
-      const child = Bun.spawn([pwsh, '-NoProfile', '-NonInteractive', '-EncodedCommand', ENCODED_SCRIPT], {
-        stdin: 'ignore',
-        stdout: 'pipe',
-        stderr: 'pipe',
-        env: {
-          ...process.env,
-          TENANTCTL_EXO_TOKEN: connection.token,
-          TENANTCTL_EXO_ORG: connection.organization ?? '',
-          TENANTCTL_EXO_UPN: connection.userPrincipalName ?? '',
-          TENANTCTL_EXO_STEPS: JSON.stringify(steps),
-        },
-      });
-      const timer = setTimeout(() => child.kill(), TIMEOUT_MS);
-      // A report that stops waiting (--budget) exits early; take the PowerShell session down with it.
-      const kill = () => child.kill();
-      process.once('exit', kill);
-      const [stdout, stderr] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-      ]);
-      await child.exited;
-      clearTimeout(timer);
-      process.off('exit', kill);
-      debug?.(`pwsh ${steps.map((s) => s.cmdlet).join(', ')} -> exit ${child.exitCode} (${Date.now() - started} ms)`);
-      const begin = stdout.lastIndexOf(BEGIN);
-      const end = stdout.lastIndexOf(END);
-      if (begin < 0 || end < begin) {
-        throw new CliError(
-          'GRAPH_ERROR',
-          `Exchange PowerShell produced no result${child.signalCode ? ' (timed out)' : ''}`,
-          {
-            hint: (stderr || stdout).trim().split('\n').slice(-3).join(' ') || undefined,
-          },
-        );
-      }
-      const output = JSON.parse(stdout.slice(begin + BEGIN.length, end)) as ScriptOutput;
-      if (!output.ok) {
-        const message = output.message ?? 'unknown error';
-        if (output.stage === 'module') {
-          throw new CliError('CONFIG', `ExchangeOnlineManagement module unavailable: ${message}`, {
-            hint: 'Run `pwsh -c "Install-Module ExchangeOnlineManagement -Scope CurrentUser"` (version 3.1 or later).',
-          });
+      const results: ExoStepResult[] = [];
+      for (let start = 0; start < steps.length;) {
+        let end = start + 1;
+        if (READ.test(steps[start]?.cmdlet ?? '')) {
+          while (end < steps.length && READ.test(steps[end]?.cmdlet ?? '')) end++;
         }
-        throw new CliError(
-          exoErrorCode(message) === 'FORBIDDEN' ? 'FORBIDDEN' : 'AUTH_FAILED',
-          `Connecting to Exchange Online failed: ${message}`,
-          {
-            hint:
-              'Delegated: run `tenantctl auth login --service exchange` with an Exchange admin account. App-only: the app ' +
-              'needs the Exchange.ManageAsApp application permission (Office 365 Exchange Online) and an Exchange ' +
-              'Administrator role assignment.',
-          },
-        );
+        const batch = steps.slice(start, end);
+        const settled = await Promise.all(batch.map((step) => runStep(step, connection)));
+        for (const [index, result] of settled.entries()) {
+          results.push(result);
+          if (!result.ok && !batch[index]?.continueOnError) return results;
+        }
+        start = end;
       }
-      return output.results ?? [];
+      return results;
     },
   };
 }
