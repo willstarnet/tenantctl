@@ -1,3 +1,4 @@
+import { readCache, writeCache } from './cache.ts';
 import { CliError } from './errors.ts';
 import { odata, seg } from './graph.ts';
 import type { Context } from './types.ts';
@@ -51,37 +52,74 @@ export function pickOne<T>(
   });
 }
 
+/** Name lookups are remembered this long: people repeat a name across consecutive commands. */
+const LOOKUP_TTL_SECONDS = 300;
+
+/**
+ * Resolve a name (not an id) through the disk cache. A hit answers the default fields directly; other fields are
+ * read fresh by the cached id, since callers asking for them want current state (enabled, licenses). Only an
+ * unambiguous match that carries every default field is stored; errors never are.
+ */
+async function rememberedLookup<T extends { id: string }>(
+  ctx: Context,
+  key: string,
+  collection: string,
+  select: string,
+  defaultSelect: string,
+  find: () => Promise<T>,
+): Promise<T> {
+  const known = readCache<T>(ctx, key);
+  if (known) {
+    if (select === defaultSelect) return known;
+    const current = await ctx.graph.tryGet<T>(`${collection}/${seg(known.id)}`, { query: { $select: select } });
+    if (current) return current;
+  }
+  const found = await find();
+  const fields = defaultSelect.split(',');
+  const row = found as unknown as Record<string, unknown>;
+  if (fields.every((field) => field in row)) {
+    writeCache(ctx, key, LOOKUP_TTL_SECONDS, Object.fromEntries(fields.map((field) => [field, row[field]])));
+  }
+  return found;
+}
+
 export async function resolveUser(ctx: Context, ref: string, select = USER_SELECT): Promise<ResolvedUser> {
   const value = ref.trim();
   if (!value) throw new CliError('USAGE', 'A user is required');
   if (value.toLowerCase() === 'me') return ctx.graph.get<ResolvedUser>('/me', { query: { $select: select } });
-  if (isGuid(value) || value.includes('@')) {
-    const direct = await ctx.graph.tryGet<ResolvedUser>(`/users/${seg(value)}`, { query: { $select: select } });
-    if (direct) return direct;
-    if (isGuid(value)) throw new CliError('NOT_FOUND', `No user with id ${value}`);
-    // Not a UPN: try primary SMTP address and aliases.
+  if (isGuid(value)) {
+    const user = await ctx.graph.tryGet<ResolvedUser>(`/users/${seg(value)}`, { query: { $select: select } });
+    if (!user) throw new CliError('NOT_FOUND', `No user with id ${value}`);
+    return user;
+  }
+  return rememberedLookup(ctx, `user:${value.toLowerCase()}`, '/users', select, USER_SELECT, async () => {
+    if (value.includes('@')) {
+      const direct = await ctx.graph.tryGet<ResolvedUser>(`/users/${seg(value)}`, { query: { $select: select } });
+      if (direct) return direct;
+      // Not a UPN: try primary SMTP address and aliases.
+      const { items } = await ctx.graph.list<ResolvedUser>('/users', {
+        query: {
+          $filter: `mail eq ${odata(value)} or proxyAddresses/any(p:p eq ${odata(`smtp:${value}`)})`,
+          $select: select,
+          $count: true,
+        },
+        advanced: true,
+        limit: 10,
+      });
+      return pickOne(items, value, 'user', (u) => [u.mail, u.userPrincipalName], describeUser);
+    }
+    const term = value.replace(/"/g, '');
     const { items } = await ctx.graph.list<ResolvedUser>('/users', {
       query: {
-        $filter: `mail eq ${odata(value)} or proxyAddresses/any(p:p eq ${odata(`smtp:${value}`)})`,
+        $search: `"displayName:${term}" OR "mailNickname:${term}" OR "userPrincipalName:${term}"`,
         $select: select,
         $count: true,
       },
       advanced: true,
-      limit: 10,
+      limit: 25,
     });
-    return pickOne(items, value, 'user', (u) => [u.mail, u.userPrincipalName], describeUser);
-  }
-  const term = value.replace(/"/g, '');
-  const { items } = await ctx.graph.list<ResolvedUser>('/users', {
-    query: {
-      $search: `"displayName:${term}" OR "mailNickname:${term}" OR "userPrincipalName:${term}"`,
-      $select: select,
-      $count: true,
-    },
-    advanced: true,
-    limit: 25,
+    return pickOne(items, value, 'user', (u) => [u.displayName, u.userPrincipalName.split('@')[0]], describeUser);
   });
-  return pickOne(items, value, 'user', (u) => [u.displayName, u.userPrincipalName.split('@')[0]], describeUser);
 }
 
 function describeUser(u: ResolvedUser) {
@@ -96,23 +134,25 @@ export async function resolveGroup(ctx: Context, ref: string, select = GROUP_SEL
     if (!group) throw new CliError('NOT_FOUND', `No group with id ${value}`);
     return group;
   }
-  const filter = value.includes('@')
-    ? `mail eq ${odata(value)}`
-    : `displayName eq ${odata(value)} or mailNickname eq ${odata(value)}`;
-  const exact = await ctx.graph.list<ResolvedGroup>('/groups', {
-    query: { $filter: filter, $select: select },
-    limit: 10,
+  return rememberedLookup(ctx, `group:${value.toLowerCase()}`, '/groups', select, GROUP_SELECT, async () => {
+    const filter = value.includes('@')
+      ? `mail eq ${odata(value)}`
+      : `displayName eq ${odata(value)} or mailNickname eq ${odata(value)}`;
+    const exact = await ctx.graph.list<ResolvedGroup>('/groups', {
+      query: { $filter: filter, $select: select },
+      limit: 10,
+    });
+    if (exact.items.length) {
+      return pickOne(exact.items, value, 'group', (g) => [g.displayName, g.mail], describeGroup);
+    }
+    const term = value.replace(/"/g, '');
+    const fuzzy = await ctx.graph.list<ResolvedGroup>('/groups', {
+      query: { $search: `"displayName:${term}"`, $select: select, $count: true },
+      advanced: true,
+      limit: 25,
+    });
+    return pickOne(fuzzy.items, value, 'group', (g) => [g.displayName], describeGroup);
   });
-  if (exact.items.length) {
-    return pickOne(exact.items, value, 'group', (g) => [g.displayName, g.mail], describeGroup);
-  }
-  const term = value.replace(/"/g, '');
-  const fuzzy = await ctx.graph.list<ResolvedGroup>('/groups', {
-    query: { $search: `"displayName:${term}"`, $select: select, $count: true },
-    advanced: true,
-    limit: 25,
-  });
-  return pickOne(fuzzy.items, value, 'group', (g) => [g.displayName], describeGroup);
 }
 
 function describeGroup(g: ResolvedGroup) {

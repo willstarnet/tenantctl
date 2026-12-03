@@ -27,6 +27,9 @@ description: Administer and troubleshoot a Microsoft 365 tenant (Entra ID users/
    filters if the user needs everything.
 7. **`--full` returns raw Graph objects.** Use it only when the compact view lacks a field you need. `--fields
    a,b.c` trims the output.
+8. **Tenant data that rarely changes is cached** (licenses 1 h, domains 24 h, names you typed 5 min). Add
+   `--fresh` when the user just changed one of those (bought licenses, renamed or recreated someone) and the
+   answer looks stale.
 
 ## Changing things: the safety protocol
 

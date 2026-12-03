@@ -1,3 +1,4 @@
+import { cached } from '../../core/cache.ts';
 import { CliError } from '../../core/errors.ts';
 import { odata, seg } from '../../core/graph.ts';
 import { LIST_ARGS, listLimit } from '../../core/listing.ts';
@@ -163,14 +164,19 @@ export function generatePassword(length = 16): string {
   return chars.join('');
 }
 
-/** The tenant's SKUs. One query shape for every caller, so concurrent lookups in one report share one request. */
+/**
+ * The tenant's SKUs, cached for an hour (seat counts may lag by that much; `--fresh` refreshes). One query shape for
+ * every caller, so concurrent lookups in one report share one request.
+ */
 export async function loadSkus(ctx: Context): Promise<SubscribedSku[]> {
-  const { items } = await ctx.graph.list<SubscribedSku>('/subscribedSkus', {
-    query: { $select: 'skuId,skuPartNumber,appliesTo,capabilityStatus,consumedUnits,prepaidUnits,servicePlans' },
-    limit: Number.POSITIVE_INFINITY,
-    pageSize: false,
+  return cached(ctx, 'graph:subscribedSkus', 3600, async () => {
+    const { items } = await ctx.graph.list<SubscribedSku>('/subscribedSkus', {
+      query: { $select: 'skuId,skuPartNumber,appliesTo,capabilityStatus,consumedUnits,prepaidUnits,servicePlans' },
+      limit: Number.POSITIVE_INFINITY,
+      pageSize: false,
+    });
+    return items;
   });
-  return items;
 }
 
 function availableUnits(sku: SubscribedSku): number {

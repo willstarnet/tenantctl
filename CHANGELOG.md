@@ -16,6 +16,9 @@ All notable changes are listed here. The format follows
   per target and exits 1 if any failed; one target failing never stops the others. A destructive change previews
   every target and asks for approval once for the whole list, leaving out (and naming) targets that could not be
   found. In `confirmMode token` one confirm token covers the whole list.
+- `--fresh` (or `TENANTCTL_FRESH=1`) ignores cached tenant data and refreshes it. Licenses (1 h), verified domains
+  (24 h) and names you typed for users, groups and Conditional Access policies (5 min) are now remembered between
+  runs, so repeated commands skip those lookups.
 
 ### Changed
 

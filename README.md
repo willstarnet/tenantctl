@@ -126,6 +126,10 @@ loading then is listed under `unavailable` with code `TIMEOUT` instead of holdin
 show which sections are still loading on stderr; `--stream` prints JSON lines instead (`start`, then a `section` event
 as each lands, then the result envelope on one line) for tools that draw the report as it fills in.
 
+Tenant data that rarely changes is cached under the config directory, per profile and tenant: licenses for an hour,
+domains for a day, names you typed (users, groups, Conditional Access policies) for 5 minutes. `--fresh` (or
+`TENANTCTL_FRESH=1`) ignores the cache and refreshes it.
+
 With `--targets`, `data` holds one `{ target, ok, result | error }` item per target in the order given; the exit code
 is 1 when any target failed.
 

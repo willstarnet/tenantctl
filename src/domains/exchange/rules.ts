@@ -1,3 +1,4 @@
+import { cached } from '../../core/cache.ts';
 import { CliError } from '../../core/errors.ts';
 import { exoRun } from '../../core/exo.ts';
 import { seg } from '../../core/graph.ts';
@@ -169,14 +170,16 @@ export function shapeInboxRule(rule: RawInboxRule, options: ShapeRuleOptions = {
   };
 }
 
-/** Verified domains of the tenant, lowercase. Anything else is external. */
+/** Verified domains of the tenant, lowercase, cached for a day. Anything else is external. */
 export async function listTenantDomains(ctx: Context): Promise<string[]> {
-  const { items } = await ctx.graph.list<{ id: string; isVerified?: boolean }>('/domains', {
-    query: { $select: 'id,isVerified' },
-    limit: Number.POSITIVE_INFINITY,
-    pageSize: false,
+  return cached(ctx, 'graph:verifiedDomains', 24 * 3600, async () => {
+    const { items } = await ctx.graph.list<{ id: string; isVerified?: boolean }>('/domains', {
+      query: { $select: 'id,isVerified' },
+      limit: Number.POSITIVE_INFINITY,
+      pageSize: false,
+    });
+    return items.filter((d) => d.isVerified).map((d) => d.id.toLowerCase());
   });
-  return items.filter((d) => d.isVerified).map((d) => d.id.toLowerCase());
 }
 
 /** Tenant domains, or null plus a note when /domains is not readable (forwardsExternally becomes unknown). */
@@ -291,7 +294,7 @@ export function shapeMailboxForwarding(mailbox: Record<string, unknown>): Mailbo
 
 const FORWARDING_SELECT = ['ForwardingSmtpAddress', 'ForwardingAddress', 'DeliverToMailboxAndForward'];
 
-/** Mailbox-level forwarding via Exchange Online PowerShell (`Get-Mailbox`). Throws CliError when the bridge fails. */
+/** Mailbox-level forwarding via the Exchange admin API (`Get-Mailbox`). Throws CliError when Exchange refuses. */
 export async function getMailboxForwarding(ctx: Context, identity: string): Promise<MailboxForwarding> {
   const [mailboxes] = await exoRun(ctx.exo, [
     { cmdlet: 'Get-Mailbox', params: { Identity: identity }, select: FORWARDING_SELECT },
@@ -543,8 +546,8 @@ export const commands: AnyCommand[] = [
     description:
       'Answers "is this mailbox forwarding mail anywhere?". Lists inbox rules that forward or redirect (Graph), and ' +
       'mailbox-level forwarding (ForwardingSmtpAddress / ForwardingAddress, set by admins or in OWA settings) read ' +
-      'through the Exchange Online PowerShell bridge. forwardsExternally covers both (null when tenant domains are ' +
-      'unreadable). When the bridge is unavailable (no pwsh, not signed in to Exchange, no Exchange role) ' +
+      'through the Exchange admin API. forwardsExternally covers both (null when tenant domains are unreadable). ' +
+      'When Exchange is unavailable (not signed in to Exchange, no Exchange role) ' +
       '`mailboxForwarding` is `{ error, hint }` and the inbox-rule result still stands. Change mailbox forwarding with ' +
       `\`tenantctl exchange forwarding set|clear\`. ${MAILBOX_ACCESS_NOTE}`,
     examples: ['tenantctl exchange forwarding jane@contoso.com'],
@@ -570,8 +573,8 @@ export const commands: AnyCommand[] = [
           error: mailboxResult.message,
           hint:
             (mailboxResult instanceof CliError && mailboxResult.hint) ||
-            'Mailbox-level forwarding needs Exchange Online PowerShell (pwsh + ExchangeOnlineManagement) and an ' +
-              'Exchange Administrator role; inbox-rule results above are still valid.',
+            'Mailbox-level forwarding needs `tenantctl auth login --service exchange` and an Exchange Administrator ' +
+              'role; inbox-rule results above are still valid.',
         };
         mailboxExternal = null;
       } else {

@@ -1,3 +1,4 @@
+import { readCache, writeCache } from '../../core/cache.ts';
 import { CliError } from '../../core/errors.ts';
 import { odata, seg } from '../../core/graph.ts';
 import { listLimit, LIST_ARGS } from '../../core/listing.ts';
@@ -1307,19 +1308,39 @@ export function shapeCaPolicy(p: CaPolicy) {
 
 export async function resolveCaPolicy(ctx: Context, ref: string): Promise<CaPolicy> {
   const value = ref.trim();
-  if (isGuid(value)) {
-    const policy = await ctx.graph.tryGet<CaPolicy>(`/identity/conditionalAccess/policies/${seg(value)}`);
+  // A name resolved in the last 5 minutes is read by its id: one small request instead of listing every policy,
+  // and the policy itself (its state) is always current.
+  const key = `ca-policy:${value.toLowerCase()}`;
+  const knownId = isGuid(value) ? value : readCache<string>(ctx, key);
+  if (knownId) {
+    const policy = await ctx.graph.tryGet<CaPolicy>(`/identity/conditionalAccess/policies/${seg(knownId)}`);
     if (policy) return policy;
   }
   const { items } = await ctx.graph.list<CaPolicy>('/identity/conditionalAccess/policies', { limit: ALL });
   const wanted = value.toLowerCase();
-  return pickOne(
+  const policy = pickOne(
     items.filter((p) => p.displayName.toLowerCase().includes(wanted)),
     value,
     'Conditional Access policy',
     (p) => [p.displayName],
     (p) => ({ id: p.id, name: p.displayName, state: CA_STATE[p.state] ?? p.state }),
   );
+  if (!isGuid(value)) writeCache(ctx, key, 300, policy.id);
+  return policy;
+}
+
+/** Named location names, cached for an hour; an id the cache does not know (a newer location) refreshes it. */
+async function locationNames(ctx: Context, ids: string[]): Promise<Record<string, string>> {
+  const key = 'graph:namedLocationNames';
+  const known = readCache<Record<string, string>>(ctx, key);
+  if (known && ids.every((id) => id in known)) return known;
+  const { items } = await ctx.graph.list<{ id: string; displayName: string }>(
+    '/identity/conditionalAccess/namedLocations',
+    { limit: ALL },
+  );
+  const names = Object.fromEntries(items.map((l) => [l.id, l.displayName]));
+  writeCache(ctx, key, 3600, names);
+  return names;
 }
 
 function named(ids: string[] | undefined, names: Record<string, string>): string[] | undefined {
@@ -1394,11 +1415,7 @@ const caCommands: AnyCommand[] = [
               })
               .then((r) => Object.fromEntries(r.items.map((sp) => [sp.appId, sp.displayName])))
           : Promise.resolve({} as Record<string, string>),
-        locations: locationIds.length
-          ? ctx.graph
-              .list<{ id: string; displayName: string }>('/identity/conditionalAccess/namedLocations', { limit: ALL })
-              .then((r) => Object.fromEntries(r.items.map((l) => [l.id, l.displayName])))
-          : Promise.resolve({} as Record<string, string>),
+        locations: locationIds.length ? locationNames(ctx, locationIds) : Promise.resolve({} as Record<string, string>),
       });
       const names: Record<string, string> = {};
       const errors: Record<string, unknown> = {};
