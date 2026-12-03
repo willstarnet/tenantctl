@@ -39,7 +39,8 @@ export function terminalRegion(stream: NodeJS.WriteStream): LiveRegion {
     render(lines) {
       const width = Math.max(20, (stream.columns || 100) - 1);
       const back = drawn ? `\x1b[${drawn}F` : '';
-      stream.write(`${back}\x1b[0J${lines.map((line) => fitLine(line, width)).join('\n')}\n`);
+      // An empty frame erases the panel without leaving a blank line behind.
+      stream.write(`${back}\x1b[0J${lines.map((line) => `${fitLine(line, width)}\n`).join('')}`);
       drawn = lines.length;
     },
   };

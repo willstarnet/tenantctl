@@ -15,7 +15,7 @@ import {
   verifyConfirmToken,
 } from './safety.ts';
 import type { AnyCommand, Context } from './types.ts';
-import { settle } from './util.ts';
+import { isSettledError, settle, TIMEOUT_CODE } from './util.ts';
 
 const DEFENDER_API = 'https://api.security.microsoft.com/api';
 
@@ -41,6 +41,51 @@ export interface RunEnvironment {
   exo?: ExoRunner;
   /** Progress panel factory: default is a stderr region when stderr is a terminal; `null` turns it off (tests). */
   live?: (() => LiveRegion) | null;
+  /**
+   * `--stream`: receives a report's sections as they land. When set, no progress panel is drawn (the caller is
+   * rendering progress itself).
+   */
+  onSection?: (event: SectionEvent) => void;
+}
+
+/** A composite report's progress, for `--stream`: its section names first, then each section as it lands. */
+export type SectionEvent =
+  | { event: 'start'; sections: string[] }
+  | { event: 'section'; section: string; ms: number; data: unknown };
+
+/**
+ * Stderr checklist of a report's sections while they load, so a person at a terminal sees what is still running
+ * instead of a silent wait. Cleared before the result prints.
+ */
+function sectionPanel(region: LiveRegion, names: string[]) {
+  const started = Date.now();
+  const done = new Map<string, string>();
+  const paint = (code: string, text: string) => (region.color ? `\x1b[${code}m${text}\x1b[0m` : text);
+  const draw = () => {
+    const seconds = Math.floor((Date.now() - started) / 1000);
+    region.render([
+      paint('2', `Checking ${done.size}/${names.length} (${seconds} s)`),
+      ...names.map((name) => done.get(name) ?? `  ${paint('2', '…')} ${name}`),
+    ]);
+  };
+  const ticker = setInterval(draw, 1000);
+  draw();
+  return {
+    settled(name: string, value: unknown) {
+      const seconds = ((Date.now() - started) / 1000).toFixed(1);
+      done.set(
+        name,
+        isSettledError(value)
+          ? `  ${paint(value.error.code === TIMEOUT_CODE ? '33' : '31', '✗')} ${name}  ${value.error.code}`
+          : `  ${paint('32', '✓')} ${name}  ${paint('2', `${seconds} s`)}`,
+      );
+      draw();
+    },
+    close() {
+      clearInterval(ticker);
+      region.render([]);
+    },
+  };
 }
 
 export type Outcome =
@@ -87,6 +132,12 @@ export function createContext(
   });
   const exo = env.exo ?? createExoRunner(() => exoConnection(auth, graph, env.profile), debug);
   const approver = env.approver ?? approverFor(effectiveConfirmMode(env.profile));
+  const live =
+    env.live === undefined
+      ? process.stderr.isTTY
+        ? () => terminalRegion(process.stderr)
+        : undefined
+      : (env.live ?? undefined);
   return {
     graph,
     defender,
@@ -94,12 +145,7 @@ export function createContext(
     profileName: env.profileName,
     profile: env.profile,
     full: options.full,
-    live:
-      env.live === undefined
-        ? process.stderr.isTTY
-          ? () => terminalRegion(process.stderr)
-          : undefined
-        : (env.live ?? undefined),
+    live,
     log,
     async requireApproval(summary) {
       if (!(await approver(summary))) {
@@ -108,8 +154,22 @@ export function createContext(
         });
       }
     },
-    sections(tasks) {
-      return settle(tasks, { budgetMs: (options.budgetSeconds ?? 0) * 1000 });
+    async sections(tasks) {
+      const names = Object.keys(tasks);
+      const started = Date.now();
+      env.onSection?.({ event: 'start', sections: names });
+      const panel = !env.onSection && live ? sectionPanel(live(), names) : undefined;
+      try {
+        return await settle(tasks, {
+          budgetMs: (options.budgetSeconds ?? 0) * 1000,
+          onSettled(section, data) {
+            env.onSection?.({ event: 'section', section, ms: Date.now() - started, data });
+            panel?.settled(section, data);
+          },
+        });
+      } finally {
+        panel?.close();
+      }
     },
   };
 }

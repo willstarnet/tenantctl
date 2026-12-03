@@ -8,6 +8,7 @@ import { resolveUser } from '../src/core/resolve.ts';
 import { auditLogPath, issueConfirmToken, requireApprovedTarget, verifyConfirmToken } from '../src/core/safety.ts';
 import { defineCommand } from '../src/core/types.ts';
 import { graphError, mockContext, page, runCommand } from './helpers/graphMock.ts';
+import { createContext, type SectionEvent } from '../src/core/execute.ts';
 
 describe('parseArgs', () => {
   const specs = [
@@ -109,6 +110,29 @@ describe('GraphClient', () => {
     expect(b).toEqual({ value: [{ id: 'contoso.com' }] });
     await ctx.graph.get('/domains');
     expect(calls).toHaveLength(2);
+  });
+
+  test('report sections stream as they land; one past the budget comes back as TIMEOUT', async () => {
+    const events: SectionEvent[] = [];
+    const ctx = createContext(
+      {
+        profileName: 'test',
+        profile: { authMode: 'delegated' },
+        log: () => {},
+        live: null,
+        onSection: (event) => events.push(event),
+      },
+      { full: false, debug: false, budgetSeconds: 0.05 },
+    );
+    const never = Promise.withResolvers<string>().promise;
+    const result = await ctx.sections({ slow: never, fast: Promise.resolve('ok') });
+    expect(result.fast).toBe('ok');
+    expect(result.slow).toMatchObject({ error: { code: 'TIMEOUT' } });
+    expect(events.map((e) => (e.event === 'start' ? e.sections : [e.section, e.data]))).toEqual([
+      ['slow', 'fast'],
+      ['fast', 'ok'],
+      ['slow', { error: { code: 'TIMEOUT', message: expect.any(String) } }],
+    ]);
   });
 
   test('parseCsv handles BOM, quotes, embedded commas and CRLF', () => {

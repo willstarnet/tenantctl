@@ -6,6 +6,12 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `--stream` prints a report as it comes together, one JSON object per line: `{"event":"start","sections":[...]}`,
+  then `{"event":"section","section":...,"ms":...,"data":...}` as each section lands, then the usual envelope on
+  one line. In a terminal, reports show which sections are still loading on stderr while they run.
+
 ### Changed
 
 - `troubleshoot user`, `troubleshoot device` and `troubleshoot tenant` answer within 10 s: a section still loading

@@ -3,8 +3,8 @@ import pkg from '../package.json' with { type: 'json' };
 import { kebab } from './core/args.ts';
 import { resolveProfile, writesEnabled } from './core/config.ts';
 import { CliError, EXIT, toCliError } from './core/errors.ts';
-import { execute, type GlobalOptions } from './core/execute.ts';
-import { renderConfirmation, renderError, renderSuccess, type OutputFormat } from './core/output.ts';
+import { execute, type GlobalOptions, type SectionEvent } from './core/execute.ts';
+import { envelope, renderConfirmation, renderError, renderSuccess, type OutputFormat } from './core/output.ts';
 import type { AnyCommand } from './core/types.ts';
 import { shellQuote } from './core/util.ts';
 import { commandId, DOMAINS, domainCommands, findCommand, usage } from './registry.ts';
@@ -14,6 +14,8 @@ interface ParsedGlobals extends GlobalOptions {
   fields?: string[];
   help: boolean;
   version: boolean;
+  /** `--stream`: NDJSON, report sections as they land, then the envelope on one line. */
+  stream: boolean;
   rest: string[];
 }
 
@@ -39,6 +41,7 @@ function parseGlobals(argv: string[]): ParsedGlobals {
     budgetSeconds: defaultBudget(),
     help: false,
     version: false,
+    stream: false,
     rest: [],
   };
   const takeValue = (index: number, flag: string): string => {
@@ -74,6 +77,10 @@ function parseGlobals(argv: string[]): ParsedGlobals {
         break;
       case '--csv':
         out.output = 'csv';
+        break;
+      case '--stream':
+        out.stream = true;
+        out.output = 'json';
         break;
       case '--fields':
         out.fields = value()
@@ -142,6 +149,7 @@ function rootHelp(): string {
     '  --profile <name>         Use a configured profile (tenant/credentials)',
     '  --dry-run                Preview a change without making it',
     '  --budget <seconds>       How long a report (troubleshoot, ...) waits for slow sections (default 10; 0: no limit)',
+    '  --stream                 JSON lines: report sections as they land, then the result (TENANTCTL_STREAM=1)',
     '  --confirm <token>        confirmMode token only: execute a destructive change previewed earlier',
     '  --debug                  Log every Graph request to stderr',
     '  -h, --help               Help for any area or command',
@@ -236,9 +244,12 @@ function rerunHint(argv: string[], command: AnyCommand, token: string): string {
 
 async function main(argv: string[]): Promise<number> {
   let format = defaultFormat();
+  let stream = false;
   try {
     const globals = parseGlobals(argv);
     format = globals.output;
+    // TENANTCTL_STREAM only applies to json output, so `-o table` in a streaming shell still prints a table.
+    stream = globals.stream || (process.env.TENANTCTL_STREAM === '1' && format === 'json');
     if (globals.version) {
       process.stdout.write(`${pkg.version}\n`);
       return EXIT.ok;
@@ -277,7 +288,15 @@ async function main(argv: string[]): Promise<number> {
       return EXIT.ok;
     }
     const { name: profileName, profile } = resolveProfile(globals.profile);
-    const outcome = await execute(command, id, globals.rest.slice(consumed), globals, { profileName, profile });
+    const onSection = stream
+      ? ({ event, ...rest }: SectionEvent) =>
+          process.stdout.write(`${JSON.stringify({ event, command: id, ...rest })}\n`)
+      : undefined;
+    const outcome = await execute(command, id, globals.rest.slice(consumed), globals, {
+      profileName,
+      profile,
+      onSection,
+    });
     if (outcome.kind === 'confirm') {
       const payload = {
         ok: false,
@@ -289,14 +308,17 @@ async function main(argv: string[]): Promise<number> {
           'Nothing has changed yet. Show this preview to the user and get explicit approval before re-running ' +
           'with --confirm.',
       };
-      process.stdout.write(`${renderConfirmation(payload, format)}\n`);
+      process.stdout.write(`${stream ? JSON.stringify(payload) : renderConfirmation(payload, format)}\n`);
       return EXIT.confirmationRequired;
     }
-    process.stdout.write(`${renderSuccess(id, outcome.result, { format, fields: globals.fields })}\n`);
+    process.stdout.write(
+      `${stream ? JSON.stringify(envelope(id, outcome.result, globals.fields)) : renderSuccess(id, outcome.result, { format, fields: globals.fields })}\n`,
+    );
     return EXIT.ok;
   } catch (error) {
     const cliError = toCliError(error);
-    if (format === 'json') process.stdout.write(`${renderError(cliError, format)}\n`);
+    if (stream) process.stdout.write(`${JSON.stringify({ ok: false, error: cliError.toJSON() })}\n`);
+    else if (format === 'json') process.stdout.write(`${renderError(cliError, format)}\n`);
     else process.stderr.write(`${renderError(cliError, format)}\n`);
     if (cliError.code === 'INTERNAL' && process.env.TENANTCTL_DEBUG && error instanceof Error) {
       process.stderr.write(`${error.stack}\n`);

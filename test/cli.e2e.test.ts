@@ -128,4 +128,19 @@ describe('tenantctl CLI end to end', () => {
     expect(stdout).toContain('ann@contoso.com');
     expect(stdout).toContain('2 shown; More results exist');
   });
+
+  test('--stream ends with the envelope on one line; TENANTCTL_STREAM leaves table output alone', async () => {
+    const streamed = await cli(['graph', 'get', '/users', '--top', '1', '--stream']);
+    expect(streamed.code).toBe(0);
+    const lines = streamed.stdout.trimEnd().split('\n');
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0] as string)).toMatchObject({ ok: true, command: 'graph get', meta: { count: 1 } });
+
+    const failed = await cli(['graph', 'get', '/nope', '--stream']);
+    expect(failed.code).toBe(6);
+    expect(JSON.parse(failed.stdout.trimEnd()).error.code).toBe('NOT_FOUND');
+
+    const table = await cli(['graph', 'get', '/users', '--top', '1', '-o', 'table'], { TENANTCTL_STREAM: '1' });
+    expect(table.stdout).toContain('displayName');
+  });
 });

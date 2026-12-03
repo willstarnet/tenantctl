@@ -119,7 +119,9 @@ The full list of every command, with arguments, examples and permissions, is in
 
 `--output json|table|csv` (JSON when not on a terminal), `--fields a,b.c` to trim, `--full` for raw Graph objects.
 Reports (`troubleshoot ...`) wait up to `--budget` seconds (default 10, `0` for no limit) for each section; one still
-loading then is listed under `unavailable` with code `TIMEOUT` instead of holding up the answer.
+loading then is listed under `unavailable` with code `TIMEOUT` instead of holding up the answer. In a terminal they
+show which sections are still loading on stderr; `--stream` prints JSON lines instead (`start`, then a `section` event
+as each lands, then the result envelope on one line) for tools that draw the report as it fills in.
 
 ```json
 { "ok": true, "command": "intune devices list", "data": [ ... ], "meta": { "count": 50, "truncated": true } }
