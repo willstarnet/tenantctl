@@ -6,6 +6,8 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-02
+
 ### Added
 
 - `--stream` prints a report as it comes together, one JSON object per line: `{"event":"start","sections":[...]}`,
@@ -221,7 +223,8 @@ All notable changes are listed here. The format follows
 - First version as `m365`: Entra ID, Intune, Defender, Exchange Online, SharePoint/OneDrive, Purview audit, Teams
   and service health commands, `troubleshoot` diagnostics, write gating with human approval, and an audit log.
 
-[Unreleased]: https://github.com/willstarnet/tenantctl/compare/v0.2.4...HEAD
+[Unreleased]: https://github.com/willstarnet/tenantctl/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/willstarnet/tenantctl/compare/v0.2.4...v0.3.0
 [0.2.4]: https://github.com/willstarnet/tenantctl/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/willstarnet/tenantctl/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/willstarnet/tenantctl/compare/v0.2.1...v0.2.2
