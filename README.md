@@ -104,6 +104,9 @@ its arguments) and `tenantctl <area> --help`.
 | Area           | For                                                                                                                                          |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `troubleshoot` | one-shot diagnostics for a user, sign-in, device, mail delivery or the whole tenant                                                          |
+| `compare`      | what differs between two users: groups, licenses, roles, Conditional Access, Intune, account state                                           |
+| `whatif`       | Conditional Access What If: which policies a sign-in would meet and whether it is blocked                                                    |
+| `onboard`      | create a user with the same groups and licenses as a colleague                                                                               |
 | `entra`        | users, guests, groups, licenses, sign-ins, MFA, roles, apps and consent, Conditional Access, tenant policies, risk                           |
 | `intune`       | devices and remote actions, compliance, configuration, apps, assignments and filters, Autopilot, enrollment, updates, scripts, tenant health |
 | `defender`     | incidents, alerts, advanced hunting, Secure Score, device response                                                                           |

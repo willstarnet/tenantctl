@@ -11,6 +11,7 @@ import { commands as sharepoint } from './domains/sharepoint/index.ts';
 import { commands as system } from './domains/system.ts';
 import { commands as teams } from './domains/teams/index.ts';
 import { commands as troubleshoot } from './domains/troubleshoot/index.ts';
+import { commands as workflows } from './domains/workflows/index.ts';
 
 export interface DomainInfo {
   name: string;
@@ -20,6 +21,9 @@ export interface DomainInfo {
 /** Display order for help and the tool catalog. */
 export const DOMAINS: DomainInfo[] = [
   { name: 'troubleshoot', summary: 'One-shot diagnostics: a user, a device, sign-in failures, mail delivery' },
+  { name: 'compare', summary: 'Side-by-side differences between two users (why it works for one, not the other)' },
+  { name: 'whatif', summary: 'Conditional Access What If: which policies a sign-in would meet and its outcome' },
+  { name: 'onboard', summary: 'Create a user with the same groups and licenses as a colleague' },
   {
     name: 'entra',
     summary:
@@ -52,6 +56,7 @@ export const DOMAINS: DomainInfo[] = [
 
 export const COMMANDS: AnyCommand[] = [
   ...troubleshoot,
+  ...workflows,
   ...entra,
   ...intune,
   ...defender,

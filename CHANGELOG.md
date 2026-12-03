@@ -19,6 +19,17 @@ All notable changes are listed here. The format follows
 - `--fresh` (or `TENANTCTL_FRESH=1`) ignores cached tenant data and refreshes it. Licenses (1 h), verified domains
   (24 h) and names you typed for users, groups and Conditional Access policies (5 min) are now remembered between
   runs, so repeated commands skip those lookups.
+- `compare users <a> <b>` shows what differs between two people (groups, licenses and switched-off service plans,
+  admin roles, Conditional Access policies that reach one and not the other, Intune apps and policies, MFA, devices,
+  usage location) and ranks the differences that explain "it works for A but not for B", each with the command to
+  fix it.
+- `whatif signin <user> --app <app>` runs Conditional Access What If for a described sign-in (platform, country, IP,
+  client type, risk, compliant device) and answers blocked, needs MFA, needs a compliant device or allowed, with the
+  policies and controls behind it.
+- `entra users clone-access --from <a> --to <b>` gives a user the groups and licenses another user has, adding only
+  what they lack. Dynamic, on-premises, Exchange-managed and role-assignable groups and admin roles are never copied.
+- `onboard user --like <colleague> --name "First Last" --upn <upn>` creates the account and copies the colleague's
+  groups and licenses in one step; `--dry-run` shows the full plan.
 
 ### Changed
 

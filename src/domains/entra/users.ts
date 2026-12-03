@@ -50,13 +50,13 @@ export interface GraphUser {
   signInActivity?: SignInActivity | null;
 }
 
-interface ServicePlan {
+export interface ServicePlan {
   servicePlanId: string;
   servicePlanName: string;
   provisioningStatus?: string;
 }
 
-interface SubscribedSku {
+export interface SubscribedSku {
   skuId: string;
   skuPartNumber: string;
   appliesTo?: string;
@@ -222,7 +222,7 @@ function resolvePlans(sku: SubscribedSku, refs: string[]): ServicePlan[] {
   });
 }
 
-async function setManager(ctx: Context, userId: string, managerId: string): Promise<void> {
+export async function setManager(ctx: Context, userId: string, managerId: string): Promise<void> {
   await ctx.graph.put(`/users/${seg(userId)}/manager/$ref`, {
     '@odata.id': ctx.graph.url(`/directoryObjects/${seg(managerId)}`),
   });
@@ -596,7 +596,7 @@ function updateBody(args: Partial<Record<(typeof UPDATE_FIELDS)[number], string>
   return body;
 }
 
-function checkUsageLocation(value: string): string {
+export function checkUsageLocation(value: string): string {
   if (!/^[A-Za-z]{2}$/.test(value)) {
     throw new CliError('USAGE', `--usage-location must be a two-letter country code, got "${value}"`, {
       hint: 'Use ISO 3166 codes such as US, GB, DE.',
@@ -996,38 +996,13 @@ export const commands: AnyCommand[] = [
       });
     },
     async run(ctx, args) {
-      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(args.upn)) {
-        throw new CliError('USAGE', `--upn must look like name@domain, got "${args.upn}"`);
-      }
       const manager = args.manager ? await resolveUser(ctx, args.manager) : undefined;
-      const password = args.password ?? generatePassword();
-      const body = compact({
-        accountEnabled: true,
-        displayName: args.displayName,
-        userPrincipalName: args.upn,
-        // mailNickname rejects characters such as @ ( ) [ ] ; : < > , and spaces.
-        mailNickname: args.mailNickname ?? (args.upn.split('@')[0] as string).replace(/[^A-Za-z0-9._\-'!#^~]/g, ''),
-        passwordProfile: { password, forceChangePasswordNextSignIn: args.forceChange },
-        usageLocation: args.usageLocation ? checkUsageLocation(args.usageLocation) : undefined,
-        department: args.department,
-        jobTitle: args.jobTitle,
-      });
-      const created = await ctx.graph.post<GraphUser>('/users', body);
-      let managerResult: unknown;
-      if (manager) {
-        managerResult = await setManager(ctx, created.id, manager.id).then(
-          () => identity(manager),
-          (error: unknown) => ({
-            error: error instanceof Error ? error.message : String(error),
-            hint: `User created; set the manager later with \`tenantctl entra users update ${shellQuote(created.userPrincipalName)} --manager ...\`.`,
-          }),
-        );
-      }
+      const { created, password, usageLocation } = await createUser(ctx, args);
       return compact({
-        user: shapeUser({ ...created, usageLocation: body.usageLocation } as GraphUser),
+        user: shapeUser({ ...created, usageLocation } as GraphUser),
         temporaryPassword: args.password ? undefined : password,
         forceChangePasswordNextSignIn: args.forceChange,
-        manager: managerResult,
+        manager: manager ? await trySetManager(ctx, created, manager) : undefined,
         next: `Assign a license: tenantctl entra users license add ${created.userPrincipalName} --sku <SKU>`,
       });
     },
@@ -1554,4 +1529,420 @@ export const commands: AnyCommand[] = [
       return { user: identity(user), removed: shapeAuthMethod(method) };
     },
   }),
+
+  defineCommand({
+    domain: 'entra',
+    name: 'users clone-access',
+    summary: 'Give a user the groups and licenses another user has (only what they lack)',
+    description:
+      'Use for "give Bob the same access as Jane" or after `tenantctl compare users` shows missing groups or ' +
+      "licenses. Copies the source's direct group memberships and directly assigned licenses (with the same " +
+      'disabled service plans) that the target lacks; licenses the source gets through a copied group come with ' +
+      'that group. Never copied, listed under skipped/notCopied instead: dynamic groups (their rule decides), groups ' +
+      'synced from on-premises AD, distribution and mail-enabled security groups (Exchange-managed), role-assignable ' +
+      'groups and directory roles (they grant admin rights; assign them deliberately). Groups the source holds only ' +
+      'through nesting are not copied separately. Pass --groups or --licenses to copy only that part. Run with ' +
+      '--dry-run first: the preview lists exactly what will be added.',
+    examples: [
+      'tenantctl entra users clone-access --from jane@contoso.com --to bob@contoso.com --dry-run',
+      'tenantctl entra users clone-access --from jane@contoso.com --to bob@contoso.com --groups',
+    ],
+    args: [
+      { name: 'from', type: 'string', required: true, description: 'User to copy access from.' },
+      { name: 'to', type: 'string', required: true, description: 'User who receives the access.' },
+      { name: 'groups', type: 'boolean', description: 'Copy group memberships (default: groups and licenses).' },
+      { name: 'licenses', type: 'boolean', description: 'Copy licenses (default: groups and licenses).' },
+    ],
+    risk: 'write',
+    permissions: {
+      delegated: ['User.Read.All', 'GroupMember.ReadWrite.All', 'LicenseAssignment.ReadWrite.All'],
+      application: ['User.Read.All', 'GroupMember.ReadWrite.All', 'LicenseAssignment.ReadWrite.All'],
+      roles: ['User Administrator', 'Groups Administrator', 'License Administrator'],
+    },
+    async preview(ctx, args) {
+      const { source, target, plan } = await planCloneAccess(ctx, args);
+      return describeClone(plan, identity(source.user), identity(target.user));
+    },
+    async run(ctx, args) {
+      const { source, target, plan } = await planCloneAccess(ctx, args);
+      const applied = await applyClone(ctx, target.user.id, plan);
+      return compact({
+        from: identity(source.user),
+        to: identity(target.user),
+        ...applied,
+        skipped: skippedOf(plan),
+        notCopied: plan.notCopied.roles.length ? plan.notCopied : undefined,
+        warnings: plan.warnings.length ? plan.warnings : undefined,
+        next: `tenantctl compare users ${shellQuote(source.user.userPrincipalName)} ${shellQuote(target.user.userPrincipalName)}`,
+      });
+    },
+  }),
 ];
+
+// ---------------------------------------------------------------------------------------------------------------
+// Creating users and copying access (`users create`, `users clone-access`, `onboard user`)
+// ---------------------------------------------------------------------------------------------------------------
+
+export interface NewUser {
+  displayName: string;
+  upn: string;
+  mailNickname?: string;
+  password?: string;
+  forceChange: boolean;
+  usageLocation?: string;
+  department?: string;
+  jobTitle?: string;
+}
+
+export function checkUpn(upn: string): void {
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(upn)) {
+    throw new CliError('USAGE', `--upn must look like name@domain, got "${upn}"`);
+  }
+}
+
+/** mailNickname rejects characters such as @ ( ) [ ] ; : < > , and spaces. */
+export function defaultMailNickname(upn: string): string {
+  return (upn.split('@')[0] as string).replace(/[^A-Za-z0-9._\-'!#^~]/g, '');
+}
+
+/** Create an enabled member account; the password is generated when not given and returned once. */
+export async function createUser(ctx: Context, input: NewUser) {
+  checkUpn(input.upn);
+  const password = input.password ?? generatePassword();
+  const usageLocation = input.usageLocation ? checkUsageLocation(input.usageLocation) : undefined;
+  const body = compact({
+    accountEnabled: true,
+    displayName: input.displayName,
+    userPrincipalName: input.upn,
+    mailNickname: input.mailNickname ?? defaultMailNickname(input.upn),
+    passwordProfile: { password, forceChangePasswordNextSignIn: input.forceChange },
+    usageLocation,
+    department: input.department,
+    jobTitle: input.jobTitle,
+  });
+  const created = await ctx.graph.post<GraphUser>('/users', body);
+  return { created, password, usageLocation };
+}
+
+/** A manager that cannot be set must not hide that the user was created, so failure is reported, not thrown. */
+export async function trySetManager(
+  ctx: Context,
+  user: { id: string; userPrincipalName: string },
+  manager: { id: string; displayName: string; userPrincipalName: string },
+): Promise<unknown> {
+  return setManager(ctx, user.id, manager.id).then(
+    () => identity(manager),
+    (error: unknown) => ({
+      error: error instanceof Error ? error.message : String(error),
+      hint: `User created; set the manager later with \`tenantctl entra users update ${shellQuote(user.userPrincipalName)} --manager ...\`.`,
+    }),
+  );
+}
+
+/** A group or directory role from `memberOf` / `transitiveMemberOf`. */
+export interface MembershipObject {
+  '@odata.type'?: string;
+  id: string;
+  displayName?: string | null;
+  groupTypes?: string[];
+  securityEnabled?: boolean | null;
+  mailEnabled?: boolean | null;
+  isAssignableToRole?: boolean | null;
+  onPremisesSyncEnabled?: boolean | null;
+  assignedLicenses?: { skuId: string; disabledPlans?: string[] }[];
+  roleTemplateId?: string | null;
+}
+
+const MEMBERSHIP_SELECT =
+  'id,displayName,groupTypes,securityEnabled,mailEnabled,isAssignableToRole,onPremisesSyncEnabled,assignedLicenses,' +
+  'roleTemplateId';
+const CLONE_USER_SELECT =
+  'id,displayName,userPrincipalName,mail,accountEnabled,userType,usageLocation,assignedLicenses,licenseAssignmentStates';
+
+/** Direct (`memberOf`) or effective (`transitiveMemberOf`) groups and directory roles of a user. */
+export async function listMemberships(ctx: Context, userId: string, transitive: boolean): Promise<MembershipObject[]> {
+  const { items } = await ctx.graph.list<MembershipObject>(
+    `/users/${seg(userId)}/${transitive ? 'transitiveMemberOf' : 'memberOf'}`,
+    { query: { $select: MEMBERSHIP_SELECT }, limit: Number.POSITIVE_INFINITY },
+  );
+  return items;
+}
+
+export const isGroup = (o: MembershipObject) => o['@odata.type'] === '#microsoft.graph.group';
+export const isDirectoryRole = (o: MembershipObject) => o['@odata.type'] === '#microsoft.graph.directoryRole';
+export const isDynamic = (g: MembershipObject) => g.groupTypes?.includes('DynamicMembership') === true;
+
+/** Why adding a member through Graph cannot (or should not) copy this group, or null when it can. */
+export function uncopyableReason(g: MembershipObject): string | null {
+  if (isDynamic(g)) return 'dynamic group: its membership rule decides who is in it';
+  if (g.onPremisesSyncEnabled) return 'synced from on-premises AD: change its membership there';
+  if (g.mailEnabled && !g.groupTypes?.includes('Unified')) {
+    return 'distribution or mail-enabled security group: membership is managed in Exchange Online';
+  }
+  if (g.isAssignableToRole) return 'role-assignable group: membership grants an admin role, add it deliberately';
+  return null;
+}
+
+/** What the source has, from its direct memberships: nested groups come with their parent group. */
+export interface CloneSource {
+  user: GraphUser;
+  directGroups: MembershipObject[];
+  roles: MembershipObject[];
+}
+
+/** What the target already has; empty for a user about to be created. */
+export interface CloneTarget {
+  label: string;
+  groupIds: ReadonlySet<string>;
+  roleTemplateIds: ReadonlySet<string>;
+  skuIds: ReadonlySet<string>;
+  usageLocation: string | null;
+}
+
+export interface CloneGroup {
+  id: string;
+  displayName: string;
+}
+
+export interface CloneLicense {
+  sku: string;
+  skuId: string;
+  disabledPlans: string[];
+  disabledPlanIds: string[];
+}
+
+export interface ClonePlan {
+  groups?: { add: CloneGroup[]; skipped: (CloneGroup & { reason: string })[]; alreadyMember: number };
+  licenses?: {
+    add: CloneLicense[];
+    skipped: { sku: string; skuId: string; reason: string }[];
+    alreadyAssigned: number;
+  };
+  notCopied: { roles: string[] };
+  warnings: string[];
+}
+
+export async function loadCloneSource(ctx: Context, ref: string): Promise<CloneSource> {
+  const user = (await resolveUser(ctx, ref, CLONE_USER_SELECT)) as GraphUser;
+  const memberships = await listMemberships(ctx, user.id, false);
+  return { user, directGroups: memberships.filter(isGroup), roles: memberships.filter(isDirectoryRole) };
+}
+
+async function loadCloneTarget(ctx: Context, ref: string) {
+  const user = (await resolveUser(ctx, ref, CLONE_USER_SELECT)) as GraphUser;
+  const memberships = await listMemberships(ctx, user.id, true);
+  const target: CloneTarget = {
+    label: user.userPrincipalName,
+    groupIds: new Set(memberships.filter(isGroup).map((g) => g.id)),
+    roleTemplateIds: new Set(
+      memberships.flatMap((r) => (isDirectoryRole(r) && r.roleTemplateId ? [r.roleTemplateId] : [])),
+    ),
+    skuIds: new Set((user.assignedLicenses ?? []).map((l) => l.skuId)),
+    usageLocation: user.usageLocation ?? null,
+  };
+  return { user, target };
+}
+
+function cloneScope(args: { groups?: boolean; licenses?: boolean }) {
+  // Neither flag means both: the common "same access as" request.
+  const all = !args.groups && !args.licenses;
+  return { groups: all || args.groups === true, licenses: all || args.licenses === true };
+}
+
+async function planCloneAccess(ctx: Context, args: { from: string; to: string; groups?: boolean; licenses?: boolean }) {
+  const [source, { user, target }, skus] = await Promise.all([
+    loadCloneSource(ctx, args.from),
+    loadCloneTarget(ctx, args.to),
+    loadSkus(ctx),
+  ]);
+  if (source.user.id === user.id) throw new CliError('USAGE', '--from and --to are the same user');
+  return { source, target: { user, ...target }, plan: planClone(source, target, skus, cloneScope(args)) };
+}
+
+/**
+ * Decide what copying the source's access to the target adds. Pure, so the preview and the run agree and tests
+ * need no Graph. Group-assigned licenses follow the group; only direct assignments are copied as licenses.
+ */
+export function planClone(
+  source: CloneSource,
+  target: CloneTarget,
+  skus: SubscribedSku[],
+  scope: { groups: boolean; licenses: boolean },
+): ClonePlan {
+  const warnings: string[] = [];
+  const added = new Map<string, CloneGroup>();
+  const skippedGroups = new Map<string, string>();
+  let alreadyMember = 0;
+  for (const group of source.directGroups) {
+    if (target.groupIds.has(group.id)) alreadyMember++;
+    else if (scope.groups) {
+      const reason = uncopyableReason(group);
+      if (reason) skippedGroups.set(group.id, reason);
+      else added.set(group.id, { id: group.id, displayName: group.displayName ?? group.id });
+    }
+  }
+  const groupName = (id: string) => source.directGroups.find((g) => g.id === id)?.displayName ?? id;
+
+  let licenses: ClonePlan['licenses'];
+  if (scope.licenses) {
+    const skuOf = (id: string) => skus.find((s) => s.skuId === id);
+    const label = (id: string) => skuOf(id)?.skuPartNumber ?? id;
+    const states =
+      source.user.licenseAssignmentStates ??
+      (source.user.assignedLicenses ?? []).map((l) => ({ ...l, assignedByGroup: null, state: null, error: null }));
+    const add: CloneLicense[] = [];
+    const skipped: { sku: string; skuId: string; reason: string }[] = [];
+    const seen = new Set<string>();
+    let alreadyAssigned = 0;
+    const addedGroups = source.directGroups.filter((g) => added.has(g.id));
+    // Direct assignments first, so a SKU held both ways is copied as the direct assignment.
+    for (const state of [...states].sort((a, b) => Number(!!a.assignedByGroup) - Number(!!b.assignedByGroup))) {
+      if (seen.has(state.skuId)) continue;
+      seen.add(state.skuId);
+      if (target.skuIds.has(state.skuId)) {
+        alreadyAssigned++;
+        continue;
+      }
+      if (addedGroups.some((g) => g.assignedLicenses?.some((l) => l.skuId === state.skuId))) continue;
+      if (state.assignedByGroup) {
+        const reason = skippedGroups.get(state.assignedByGroup);
+        skipped.push({
+          sku: label(state.skuId),
+          skuId: state.skuId,
+          reason: `inherited from group "${groupName(state.assignedByGroup)}", which is not copied${reason ? ` (${reason})` : ''}`,
+        });
+        continue;
+      }
+      if (!target.usageLocation) {
+        skipped.push({ sku: label(state.skuId), skuId: state.skuId, reason: `${target.label} has no usage location` });
+        continue;
+      }
+      const sku = skuOf(state.skuId);
+      const disabledPlanIds = state.disabledPlans ?? [];
+      add.push({
+        sku: label(state.skuId),
+        skuId: state.skuId,
+        disabledPlans: disabledPlanIds.map(
+          (id) => sku?.servicePlans.find((p) => p.servicePlanId === id)?.servicePlanName ?? id,
+        ),
+        disabledPlanIds,
+      });
+      if (sku && availableUnits(sku) <= 0)
+        warnings.push(`No ${sku.skuPartNumber} seats left: that assignment will fail.`);
+    }
+    const groupLicensed = addedGroups.some((g) => g.assignedLicenses?.length);
+    if (!target.usageLocation && (add.length || skipped.length || groupLicensed)) {
+      warnings.push(
+        `${target.label} has no usage location, so no license (direct or through a group) can be assigned. Set it ` +
+          `with \`tenantctl entra users update ${shellQuote(target.label)} --usage-location XX\`.`,
+      );
+    }
+    licenses = { add, skipped, alreadyAssigned };
+  }
+
+  return {
+    groups: scope.groups
+      ? {
+          add: [...added.values()],
+          skipped: [...skippedGroups].map(([id, reason]) => ({ id, displayName: groupName(id), reason })),
+          alreadyMember,
+        }
+      : undefined,
+    licenses,
+    notCopied: {
+      roles: source.roles
+        .filter((r) => !r.roleTemplateId || !target.roleTemplateIds.has(r.roleTemplateId))
+        .map((r) => r.displayName ?? r.id),
+    },
+    warnings,
+  };
+}
+
+export function skippedOf(plan: ClonePlan) {
+  const skipped = compact({
+    groups: plan.groups?.skipped.length ? plan.groups.skipped : undefined,
+    licenses: plan.licenses?.skipped.length ? plan.licenses.skipped : undefined,
+  });
+  return Object.keys(skipped).length ? skipped : undefined;
+}
+
+/** The clone part of a preview: exactly what will be added, and what will not and why. */
+export function describeClone(plan: ClonePlan, from: unknown, to: unknown) {
+  const groups = plan.groups?.add ?? [];
+  const licenses = plan.licenses?.add ?? [];
+  return compact({
+    action: `Add ${groups.length} group membership(s) and ${licenses.length} license(s)`,
+    from,
+    to,
+    add: compact({
+      groups: plan.groups ? groups : undefined,
+      licenses: plan.licenses ? licenses.map(({ disabledPlanIds: _, ...l }) => l) : undefined,
+    }),
+    alreadyHas: compact({ groups: plan.groups?.alreadyMember, licenses: plan.licenses?.alreadyAssigned }),
+    skipped: skippedOf(plan),
+    notCopied: plan.notCopied.roles.length
+      ? { ...plan.notCopied, reason: 'Directory roles grant admin rights and are never copied.' }
+      : undefined,
+    warnings: plan.warnings.length ? plan.warnings : undefined,
+  });
+}
+
+const ALREADY_EXISTS = /already exist/i;
+
+/**
+ * Add the planned groups (one `$batch`) and licenses (one call per SKU, so a SKU without seats does not stop the
+ * others). `retryNotFoundMs` covers a user created moments ago: Entra replication can answer 404 for a few
+ * seconds, so those items are retried once after that delay.
+ */
+export async function applyClone(ctx: Context, userId: string, plan: ClonePlan, retryNotFoundMs = 0) {
+  const ref = { '@odata.id': ctx.graph.url(`/directoryObjects/${seg(userId)}`) };
+  const groups: (CloneGroup & { status: string; error?: string })[] = [];
+  let pending = plan.groups?.add ?? [];
+  for (let attempt = 0; pending.length; attempt++) {
+    const responses = await ctx.graph.batch(
+      pending.map((g) => ({ method: 'POST', path: `/groups/${seg(g.id)}/members/$ref`, body: ref })),
+    );
+    const retry: CloneGroup[] = [];
+    pending.forEach((group, index) => {
+      const error = responses[index]?.error;
+      if (!error) groups.push({ ...group, status: 'added' });
+      else if (ALREADY_EXISTS.test(error.message)) groups.push({ ...group, status: 'alreadyMember' });
+      else if (error.code === 'NOT_FOUND' && retryNotFoundMs && attempt === 0) retry.push(group);
+      else groups.push({ ...group, status: 'failed', error: error.message });
+    });
+    if (retry.length) await Bun.sleep(retryNotFoundMs);
+    pending = retry;
+  }
+
+  const licenses: { sku: string; disabledPlans: string[]; status: string; error?: string }[] = [];
+  for (const license of plan.licenses?.add ?? []) {
+    const assign = () =>
+      ctx.graph.post(`/users/${seg(userId)}/assignLicense`, {
+        addLicenses: [{ skuId: license.skuId, disabledPlans: license.disabledPlanIds }],
+        removeLicenses: [],
+      });
+    const row = { sku: license.sku, disabledPlans: license.disabledPlans };
+    try {
+      await assign().catch(async (error: unknown) => {
+        if (!(retryNotFoundMs && error instanceof CliError && error.code === 'NOT_FOUND')) throw error;
+        await Bun.sleep(retryNotFoundMs);
+        return assign();
+      });
+      licenses.push({ ...row, status: 'assigned' });
+    } catch (error) {
+      licenses.push({ ...row, status: 'failed', error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  const failed = [...groups, ...licenses].filter((r) => r.status === 'failed').length;
+  return compact({
+    summary: compact({
+      groupsAdded: plan.groups ? groups.filter((g) => g.status === 'added').length : undefined,
+      licensesAssigned: plan.licenses
+        ? licenses.length - licenses.filter((l) => l.status === 'failed').length
+        : undefined,
+      failed,
+    }),
+    groups: plan.groups ? groups : undefined,
+    licenses: plan.licenses ? licenses : undefined,
+  });
+}

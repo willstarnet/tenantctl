@@ -89,6 +89,19 @@ writes are on. Check it when something unexpectedly fails.
    - high risk: `entra risk-detections`
 2. Password reset: `tenantctl entra users reset-password <x>` (destructive). It returns a temporary password once;
    give it to the user through a secure channel and don't repeat it later.
+3. Before or after a Conditional Access change: `tenantctl whatif signin <x> --app <app> [--platform iOS] [--country XX]
+   [--client browser] [--device-compliant]` says which policies would apply and the `outcome` (blocked / needsMfa /
+   needsCompliantDevice / allowed). Policies under `undetermined` need a condition you did not pass (`--client`,
+   `--ip`, `--country`).
+
+**"It works for Jane but not for Bob" / "give Bob the same access as Jane"**
+
+1. `tenantctl compare users <jane> <bob> --json` (the user it works for first). Relay the `verdict` and the high and
+   medium `findings`: missing licence or service plan, a group a Conditional Access exclusion or app assignment uses,
+   no usage location, disabled account. `onlyA` / `onlyB` hold the full differences.
+2. To copy access: `tenantctl entra users clone-access --from <jane> --to <bob> --dry-run`, show the user what it
+   adds, then run it without `--dry-run` (write). It copies direct groups and licences only; admin roles are never
+   copied (list them from `notCopied` and let the user decide).
 
 **"X got a new phone" / MFA reset**
 `tenantctl entra users auth-methods <x>`, then `tenantctl entra users auth-method remove <x> <methodId>` for the old
@@ -154,7 +167,9 @@ device, and `tenantctl entra users tap <x>` so they can register the new one.
 
 **Onboarding**
 
-1. `tenantctl entra users create --display-name ... --upn ... --usage-location US --manager ...`. For several people,
+1. Like an existing colleague: `tenantctl onboard user --like <colleague> --name "First Last" --upn <upn>
+   [--manager <x>] --dry-run`, show the plan, then run it (write); it returns `temporaryPassword` once. Otherwise
+   `tenantctl entra users create --display-name ... --upn ... --usage-location US --manager ...`. For several people,
    use `tenantctl entra users bulk-create <file.csv>` (run with `--dry-run` first to check every row).
 2. `tenantctl entra licenses` to check stock, then `tenantctl entra users license add <upn> --sku <sku>`.
 3. `tenantctl entra groups add-member <group> <upn>` (or `entra groups add-members <group> --from-csv <file>`), and
